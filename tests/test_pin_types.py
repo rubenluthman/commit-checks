@@ -161,7 +161,7 @@ class TestSwiftLibraryTypes(PinTypeBase):
         self.app("alpha", {"Package.swift": manifest("markdown-engine", 'exact: "1.0.0"'),
                            "Package.resolved": RESOLVED % {"name": "markdown-engine", "rev": self.sha["v1.0.0"], "ver": "1.0.0"}}, ["markdown-engine"])
         self.app("lib", {"Package.swift": manifest("apple-dev-support", '.upToNextMinor(from: "1.0.0")')}, ["apple-dev-support"], library=True)
-        proc = self.pins("markdown-engine", "apple-dev-support", "apple-dev-support")
+        proc = self.pins("markdown-engine", "apple-dev-support")
         self.assertPasses(proc)
         self.assertIn("markdown-engine", proc.stdout)
         self.assertIn("1.0.0", proc.stdout)
