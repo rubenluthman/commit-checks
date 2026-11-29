@@ -2,6 +2,8 @@
 
 ## [0.7.6] - Unreleased
 
+- **Breaking:** `pins` and `roll-out` no longer know `apple-app-support` and `apple-test-support`, merged into `apple-dev-support`; a list that names either fails with "unknown package".
+
 ## [0.7.5] - 2026-11-27
 
 - A first commit or push from a linked worktree no longer fails with "release is not found" before the package is cached. The loader now cleans the git environment for every package-side call; repositories get the fix when their pin moves.

@@ -2,8 +2,6 @@
 
 ## Active
 
-- Remove the `apple-app-support` and `apple-test-support` pin types (and their tests and README lines) once no listed repository loads them: both were merged into `apple-dev-support`. `pins --package apple-app-support --package apple-test-support` on the consumer list shows when that is. This is a code change, so open the next version first.
-
 ## Icebox
 
 - Let the Judarn editor rewrite `Package.resolved` version 1 and the workspace copies of `Package.resolved` (`X.xcworkspace/...`). Both are read today, and roll-out blocks or notes them instead of editing.

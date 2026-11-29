@@ -1,4 +1,4 @@
-"""roll-out and pins for the Swift library pin types (markdown-engine, apple-app-support, apple-test-support) and the shell pin type
+"""roll-out and pins for the Swift library pin types (markdown-engine, apple-dev-support) and the shell pin type
 (ai-output-evals), and the list keys they add. Fixtures only; consumer names are made up."""
 import json
 import os
@@ -8,7 +8,8 @@ import sys
 from support import env_for
 from test_rollout import RollOutBase, git, read, write
 
-SWIFT_NAMES = ("markdown-engine", "apple-dev-support", "apple-app-support", "apple-test-support")
+MERGED_NAMES = ("apple-app-support", "apple-test-support")
+SWIFT_NAMES = ("markdown-engine", "apple-dev-support")
 MANIFEST = ('// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(\n  name: "App",\n  dependencies: [\n'
             '    // pinned\n    .package(url: "https://github.com/%(owner)s/%(name)s%(git)s", %(req)s),\n'
             '    .package(url: "https://github.com/acme/other.git", exact: "1.0.0")\n  ]\n)\n')
@@ -86,18 +87,18 @@ class TestSwiftLibraryTypes(PinTypeBase):
     def test_xcode_one_patch_range_and_its_resolved_file(self):
         rng = '        "version-range-min": "%s",\n        "version-range-max": "%s",\n'
         root = self.app("alpha", {
-            "App.xcodeproj/project.xcproj": XCPROJ % {"name": "apple-app-support", "req": rng % ("1.0.0", "1.0.1")},
-            XC_RESOLVED: RESOLVED % {"name": "apple-app-support", "rev": self.sha["v1.0.0"], "ver": "1.0.0"}}, ["apple-app-support"])
-        self.assertPasses(self.go("apple-app-support", "v1.1.0", "--apply"))
-        self.assertEqual(read(os.path.join(root, "App.xcodeproj/project.xcproj")), XCPROJ % {"name": "apple-app-support", "req": rng % ("1.1.0", "1.1.1")})
-        self.assertEqual(read(os.path.join(root, XC_RESOLVED)), RESOLVED % {"name": "apple-app-support", "rev": self.sha["v1.1.0"], "ver": "1.1.0"})
-        self.assertEqual(git(root, "log", "-1", "--format=%s"), "build: pin apple-app-support at v1.1.0")
+            "App.xcodeproj/project.xcproj": XCPROJ % {"name": "apple-dev-support", "req": rng % ("1.0.0", "1.0.1")},
+            XC_RESOLVED: RESOLVED % {"name": "apple-dev-support", "rev": self.sha["v1.0.0"], "ver": "1.0.0"}}, ["apple-dev-support"])
+        self.assertPasses(self.go("apple-dev-support", "v1.1.0", "--apply"))
+        self.assertEqual(read(os.path.join(root, "App.xcodeproj/project.xcproj")), XCPROJ % {"name": "apple-dev-support", "req": rng % ("1.1.0", "1.1.1")})
+        self.assertEqual(read(os.path.join(root, XC_RESOLVED)), RESOLVED % {"name": "apple-dev-support", "rev": self.sha["v1.1.0"], "ver": "1.1.0"})
+        self.assertEqual(git(root, "log", "-1", "--format=%s"), "build: pin apple-dev-support at v1.1.0")
 
     def test_xcode_exact_version_in_a_classic_project_file(self):
-        root = self.app("alpha", {"App.xcodeproj/project.pbxproj": PBX % {"name": "apple-test-support", "kind": "exactVersion", "ver": "1.0.0"}}, ["apple-test-support"])
-        proc = self.go("apple-test-support", "v1.1.0", "--apply")
+        root = self.app("alpha", {"App.xcodeproj/project.pbxproj": PBX % {"name": "apple-dev-support", "kind": "exactVersion", "ver": "1.0.0"}}, ["apple-dev-support"])
+        proc = self.go("apple-dev-support", "v1.1.0", "--apply")
         self.assertPasses(proc)
-        self.assertEqual(read(os.path.join(root, "App.xcodeproj/project.pbxproj")), PBX % {"name": "apple-test-support", "kind": "exactVersion", "ver": "1.1.0"})
+        self.assertEqual(read(os.path.join(root, "App.xcodeproj/project.pbxproj")), PBX % {"name": "apple-dev-support", "kind": "exactVersion", "ver": "1.1.0"})
         self.assertIn("project.xcworkspace/xcshareddata/swiftpm/Package.resolved is missing; not created", proc.stdout)
 
     def test_a_range_is_manual_and_exit_1_without_library(self):
@@ -131,14 +132,14 @@ class TestSwiftLibraryTypes(PinTypeBase):
         self.assertIn("MANUAL", proc.stdout)
 
     def test_a_library_range_in_an_xcode_project_is_range(self):
-        pbx = PBX % {"name": "apple-test-support", "kind": "upToNextMinorVersion", "ver": "1.0.0"}
-        self.app("lib", {"App.xcodeproj/project.pbxproj": pbx}, ["apple-test-support"], library=True)
-        proc = self.go("apple-test-support", "v1.1.0")
+        pbx = PBX % {"name": "apple-dev-support", "kind": "upToNextMinorVersion", "ver": "1.0.0"}
+        self.app("lib", {"App.xcodeproj/project.pbxproj": pbx}, ["apple-dev-support"], library=True)
+        proc = self.go("apple-dev-support", "v1.1.0")
         self.assertPasses(proc)
         self.assertIn("RANGE", proc.stdout)
         self.consumers.clear()
-        self.app("lib2", {"App.xcodeproj/project.pbxproj": pbx}, ["apple-test-support"])
-        self.assertBlocks(self.go("apple-test-support", "v1.1.0"))
+        self.app("lib2", {"App.xcodeproj/project.pbxproj": pbx}, ["apple-dev-support"])
+        self.assertBlocks(self.go("apple-dev-support", "v1.1.0"))
 
     def test_a_local_path_is_local(self):
         manifest_text = ('// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(\n  name: "App",\n  dependencies: [\n'
@@ -159,17 +160,17 @@ class TestSwiftLibraryTypes(PinTypeBase):
     def test_pins_reads_each_swift_package_in_text_and_json(self):
         self.app("alpha", {"Package.swift": manifest("markdown-engine", 'exact: "1.0.0"'),
                            "Package.resolved": RESOLVED % {"name": "markdown-engine", "rev": self.sha["v1.0.0"], "ver": "1.0.0"}}, ["markdown-engine"])
-        self.app("lib", {"Package.swift": manifest("apple-app-support", '.upToNextMinor(from: "1.0.0")')}, ["apple-app-support"], library=True)
-        proc = self.pins("markdown-engine", "apple-app-support", "apple-test-support")
+        self.app("lib", {"Package.swift": manifest("apple-dev-support", '.upToNextMinor(from: "1.0.0")')}, ["apple-dev-support"], library=True)
+        proc = self.pins("markdown-engine", "apple-dev-support", "apple-dev-support")
         self.assertPasses(proc)
         self.assertIn("markdown-engine", proc.stdout)
         self.assertIn("1.0.0", proc.stdout)
-        data = json.loads(self.pins("markdown-engine", "apple-app-support", as_json=True).stdout)
+        data = json.loads(self.pins("markdown-engine", "apple-dev-support", as_json=True).stdout)
         by = {c["name"]: c["packages"] for c in data["consumers"]}
         self.assertEqual(by["alpha"]["markdown-engine"]["version"], "1.0.0")
         self.assertTrue(by["alpha"]["markdown-engine"]["forms"][0]["editable"])
-        self.assertEqual(by["lib"]["apple-app-support"]["forms"][0]["requirement"], {"type": "upToNextMinor", "version": "1.0.0"})
-        self.assertFalse(by["lib"]["apple-app-support"]["forms"][0]["editable"])
+        self.assertEqual(by["lib"]["apple-dev-support"]["forms"][0]["requirement"], {"type": "upToNextMinor", "version": "1.0.0"})
+        self.assertFalse(by["lib"]["apple-dev-support"]["forms"][0]["editable"])
 
 
 class TestShellPin(PinTypeBase):
@@ -270,6 +271,29 @@ class TestListKeys(PinTypeBase):
         self.check(lambda e, x: e.update(checks={"markdown-engine": "make"}), "checks command")
         self.check(lambda e, x: e.update(checks={"markdown-engine": ["ok", 3]}), "checks command")
         self.check(lambda e, x: e.update(checks={"nope": ["x"]}), "unknown package")
+
+    def test_a_merged_package_name_is_unknown(self):
+        """apple-app-support and apple-test-support were merged into apple-dev-support; a list that still names one fails closed."""
+        for old in MERGED_NAMES:
+            with self.subTest(old=old):
+                self.check(lambda e, x: e.update(packages=[old]), "unknown package")
+                self.consumers.clear()
+                self.app("beta", {"Package.swift": manifest("markdown-engine", 'exact: "1.0.0"')}, [old])
+                proc = self.roll(None, pins={"markdown-engine": "v1.1.0"}, env={"MARKDOWN_ENGINE_PATH": self.pkg})
+                self.assertErrors(proc, "unknown package")
+                self.consumers.clear()
+
+    def test_a_merged_package_name_is_a_usage_error_that_lists_the_known_names(self):
+        self.app("alpha", {"Package.swift": manifest("markdown-engine", 'exact: "1.0.0"')}, ["markdown-engine"])
+        for old in MERGED_NAMES:
+            with self.subTest(old=old):
+                proc = self.go(old, "v1.0.0")
+                self.assertErrors(proc, "apple-dev-support")
+                self.assertNotIn(old, proc.stderr.split("error:", 1)[-1].split("one of:", 1)[-1])
+                proc = self.pins(old)
+                self.assertErrors(proc, "needs one of")
+                self.assertIn("apple-dev-support", proc.stderr)
+                self.assertNotIn(old, proc.stderr.split("needs one of", 1)[-1])
 
     def test_files(self):
         self.check(lambda e, x: e.update(files={"ai-output-evals": "scripts/eval.sh"}), ok=True)
