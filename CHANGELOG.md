@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.6] - Unreleased
+## [0.7.6] - 2026-11-29
 
 - **Breaking:** `pins` and `roll-out` no longer know `apple-app-support` and `apple-test-support`, merged into `apple-dev-support`; a list that names either fails with "unknown package".
 
