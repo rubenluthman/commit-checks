@@ -14,7 +14,9 @@ if [ "$1" = view ]; then
   exit 1
 fi
 if [ "$1" = ci ]; then
+  [ -n "$NPM_MARKER" ] && { rm -rf node_modules; mkdir node_modules; }
   [ -n "$NPM_CI_FAIL" ] && { echo "ci boom" >&2; exit 1; }
+  [ -n "$NPM_MARKER" ] && echo new > node_modules/marker
   touch .git/npm-ci-done
   exit 0
 fi
@@ -177,6 +179,88 @@ class TestNpmPin(JudarnBase):
         out = self.go("judarn", "v1.1.0").stdout
         self.assertIn("listed as loading judarn, but no pin found", out)
         self.assertNotIn("SKIPPED", out)
+
+
+class TestNodeModulesPutBack(JudarnBase):
+    """A roll-out that undoes itself after `npm ci` leaves the consumer's old node_modules, not the new one."""
+    CHECK = ""
+    GATE_FAILS = "#!/bin/sh\nexit 1\n"
+
+    def web(self, gate=None, old=True):
+        files = {"package.json": PACKAGE_JSON % "1.0.0", "package-lock.json": LOCK % "1.0.0", ".gitignore": "node_modules\n"}
+        if gate is not None:
+            files["scripts/verify_commit.sh"] = gate
+        root = self.app("web", files)
+        if gate is not None:
+            os.chmod(os.path.join(root, "scripts/verify_commit.sh"), 0o755)
+            git(root, "commit", "-q", "-am", "chore: gate mode")
+            git(root, "push", "-q", "origin", "main")
+        if old:
+            write(os.path.join(root, "node_modules/marker"), "old\n")
+        return root
+
+    def aside(self, root):
+        return os.path.join(root, ".git", "commit-checks-node_modules")
+
+    def marker(self, root):
+        path = os.path.join(root, "node_modules/marker")
+        return read(path).strip() if os.path.exists(path) else None
+
+    def run_it(self, **extra):
+        return self.go("judarn", "v1.1.0", "--apply", extra=dict({"NPM_MARKER": "1"}, **extra))
+
+    def test_a_failed_npm_ci_leaves_the_old_node_modules(self):
+        root = self.web(gate="#!/bin/sh\nexit 0\n")
+        self.assertBlocks(self.run_it(NPM_CI_FAIL="1"))
+        self.assertEqual(self.marker(root), "old")
+        self.assertFalse(os.path.exists(self.aside(root)))
+        self.assertFalse(os.path.exists(os.path.join(root, ".git", "commit-checks-roll-out.json")))
+
+    def test_a_failing_gate_after_a_good_install_leaves_the_old_node_modules(self):
+        root = self.web(gate=self.GATE_FAILS)
+        self.assertBlocks(self.run_it())
+        self.assertEqual(self.marker(root), "old")
+        self.assertFalse(os.path.exists(self.aside(root)))
+
+    def test_success_keeps_the_new_node_modules_and_deletes_the_copy(self):
+        root = self.web(gate="#!/bin/sh\nexit 0\n")
+        self.assertPasses(self.run_it())
+        self.assertEqual(self.marker(root), "new")
+        self.assertFalse(os.path.exists(self.aside(root)))
+
+    def test_a_consumer_without_node_modules_has_none_after_a_failure(self):
+        root = self.web(gate=self.GATE_FAILS, old=False)
+        self.assertBlocks(self.run_it())
+        self.assertFalse(os.path.exists(os.path.join(root, "node_modules")))
+        self.assertFalse(os.path.exists(self.aside(root)))
+
+    def test_a_copy_left_from_an_earlier_run_is_not_deleted(self):
+        root = self.web(gate="#!/bin/sh\nexit 0\n")
+        write(os.path.join(self.aside(root), "marker"), "stale\n")
+        proc = self.run_it()
+        self.assertBlocks(proc)
+        self.assertIn("is left from an earlier run", proc.stdout)
+        self.assertEqual(read(os.path.join(self.aside(root), "marker")).strip(), "stale")
+        self.assertEqual(self.marker(root), "old")
+        self.assertFalse(os.path.exists(self.log) and " ci " in " " + read(self.log))
+
+    def test_a_restore_that_cannot_finish_warns_and_keeps_the_record(self):
+        # A read-only node_modules/marker folder: removing the new install fails, so the old copy cannot go back.
+        root = self.web(gate="#!/bin/sh\nchmod 555 node_modules\nexit 1\n")
+        self.addCleanup(lambda: os.path.isdir(os.path.join(root, "node_modules")) and os.chmod(os.path.join(root, "node_modules"), 0o755))
+        proc = self.run_it()
+        self.assertBlocks(proc)
+        self.assertIn("WARNING: node_modules is in an unknown state; run npm ci", proc.stdout)
+        self.assertTrue(os.path.exists(os.path.join(root, ".git", "commit-checks-roll-out.json")))
+        self.assertTrue(os.path.exists(self.aside(root)))
+
+    def test_a_swift_pin_never_touches_node_modules(self):
+        root = self.app("swiftapp", {"Package.swift": MANIFEST % 'exact: "1.0.0"', "Package.resolved": RESOLVED % (self.sha["v1.0.0"], "1.0.0"),
+                                     ".gitignore": "node_modules\n"})
+        write(os.path.join(root, "node_modules/marker"), "old\n")
+        self.assertPasses(self.run_it())
+        self.assertEqual(self.marker(root), "old")
+        self.assertFalse(os.path.exists(self.aside(root)))
 
 
 class TestSwiftManifestPin(JudarnBase):

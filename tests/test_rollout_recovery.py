@@ -227,6 +227,23 @@ class TestRecordFromADeadRun(RecoveryBase):
         self.assertEqual(git(root, "status", "--porcelain"), "")
         self.assertEqual(self.settings(root)["version"], "v1.1.0")
 
+    def test_a_set_aside_node_modules_is_put_back(self):
+        root, head = self.kill_during_verify()
+        aside = os.path.join(root, ".git", "commit-checks-node_modules")
+        write(os.path.join(aside, "marker"), "old\n")
+        write(os.path.join(root, "node_modules/marker"), "new\n")  # what the dead run's install left
+        with open(self.record_path(root), encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["aside"], data["had_modules"] = aside, True
+        # the dead run's flock went with it; rewrite the record in place
+        with open(self.record_path(root), "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        write(os.path.join(root, ".git", "info", "exclude"), "node_modules\n")
+        self.assertPasses(self.roll("v1.1.0", "--apply"))
+        self.assertEqual(read(os.path.join(root, "node_modules/marker")).strip(), "old")
+        self.assertFalse(os.path.exists(aside))
+        self.assertFalse(os.path.exists(self.record_path(root)))
+
     def test_commits_made_but_not_pushed_are_undone(self):
         root = self.make_consumer("alpha")
         head = self.head(root)

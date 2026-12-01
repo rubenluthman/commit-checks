@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,7 +41,9 @@ QUICK_TIMEOUT = 600  # seconds for `commit-checks verify` and for each command o
 COLLAB_LINE = "Collaborative: use branches and pull requests."
 PR_BRANCH = "ci/shared-pins"
 RECORD = "commit-checks-roll-out.json"  # in the repository's git folder while roll-out edits there
-RECORD_FORMAT = 1
+RECORD_FORMAT = 1  # the node_modules fields are optional, so a record without them still reads
+ASIDE = "commit-checks-node_modules"  # in the git folder while an install runs: the consumer's old node_modules
+MODULES_WARNING = "; WARNING: node_modules is in an unknown state; run npm ci"
 STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n))
 
 
@@ -311,14 +314,38 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
         return Result(name, "blocked", str(exc))
 
 
-def _rollback(root: str, start: str, default: str, collab: bool) -> None:
-    """Undo everything the run did here. The repository was clean when the run began."""
+def _restore_modules(root: str, aside: Optional[str], had: bool) -> Optional[str]:
+    """Put the consumer's old node_modules back after an install. None when it is back (or was never touched), else why
+    not. `aside` is where the old folder was moved; without it nothing was installed. Call with signals ignored."""
+    if not aside:
+        return None
+    modules = os.path.join(root, "node_modules")
+    try:
+        if os.path.lexists(aside):
+            if os.path.lexists(modules):
+                shutil.rmtree(modules) if os.path.isdir(modules) and not os.path.islink(modules) else os.unlink(modules)
+            os.rename(aside, modules)
+        elif not had and os.path.lexists(modules):  # there was none before, so whatever is there came from the install
+            shutil.rmtree(modules) if os.path.isdir(modules) and not os.path.islink(modules) else os.unlink(modules)
+    except OSError as exc:
+        return "cannot put node_modules back (%s)" % (exc.strerror or exc)
+    return None
+
+
+def _rollback(root: str, start: str, default: str, collab: bool, aside: Optional[str] = None, had: bool = True) -> Optional[str]:
+    """Undo everything the run did here. The repository was clean when the run began. Returns why node_modules could
+    not be put back, or None."""
     with _signals_ignored():
         _git(root, "reset", "-q", "--hard", start)
         if collab and current_branch(root) != default:
             _git(root, "checkout", "-q", default)
         if collab:
             _git(root, "branch", "-q", "-D", PR_BRANCH, ok=(0, 1))
+        return _restore_modules(root, aside, had)
+
+
+def _aside_path(root: str) -> str:
+    return os.path.join(os.path.dirname(_record_path(root)), ASIDE)
 
 
 def _record_path(root: str) -> str:
@@ -461,7 +488,12 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
         if not run.apply:
             return Result(name, "interrupted", "an earlier run (pid %d, started %s) stopped here and left its edits; "
                           "--apply undoes them first (back to %s)" % (pid, time.strftime("%H:%M", time.localtime(began)), short))
-        _rollback(root, data["start"], data["default"], data["collab"])
+        aside, had = data.get("aside"), data.get("had_modules", True)
+        if not (aside is None or isinstance(aside, str)) or not isinstance(had, bool):
+            return Result(name, "blocked", "the run record left here cannot be read; " + hand)
+        stuck = _rollback(root, data["start"], data["default"], data["collab"], aside, had)
+        if stuck:
+            return Result(name, "blocked", "undid an earlier run's edits, but %s%s" % (stuck, MODULES_WARNING))
         notes = []
         if data["collab"] and _git(root, "show-ref", "--verify", "-q", "refs/remotes/origin/" + PR_BRANCH, ok=(0, 1)).returncode == 0:
             notes.append("origin/%s exists; roll-out never deletes a remote branch" % PR_BRANCH)
@@ -580,14 +612,21 @@ def _logged(root: str, argv: List[str], log: str) -> Tuple[int, str]:
     return code, output
 
 
-def _install(name: str, root: str, run: Run, updates: List[Planned], notes: List[str]) -> Optional[Result]:
+def _install(name: str, root: str, run: Run, updates: List[Planned], notes: List[str], aside: Optional[str] = None) -> Optional[Result]:
     """Before any check, install what the edited pins say (an npm pin: `npm ci` from the new lockfile), so the gate runs
-    against the pinned release and not whatever the consumer had installed. None when it all succeeds."""
+    against the pinned release and not whatever the consumer had installed. The consumer's node_modules is set aside
+    first (`aside`), so a failed run can put it back. None when it all succeeds."""
     seen: List[List[str]] = []
     for _t, _g, pin in updates:
         argv = pin.install_command()
         if argv is None or argv in seen:
             continue
+        if not seen and aside and os.path.lexists(os.path.join(root, "node_modules")):
+            try:
+                os.rename(os.path.join(root, "node_modules"), aside)
+            except OSError as exc:
+                return Result(name, "checks fail", "could not set node_modules aside (%s); nothing installed; files restored"
+                              % (exc.strerror or exc), notes)
         seen.append(argv)
         code, output = _logged(root, argv, run.log_path(name))
         if code != 0:
@@ -621,11 +660,20 @@ def _apply(entry: dict, root: str, updates: List[Planned], run: Run, default: st
     name = entry["name"]
     start = _git(root, "rev-parse", "HEAD").stdout.decode().strip()
     paths = sorted(rel for _t, _g, pin in updates for rel in pin.files)
-    record = RunRecord.create(root, {
-        "format": RECORD_FORMAT, "start": start, "default": default, "collab": collab, "files": paths,
-        "subjects": [t.subject(g.tag) for t, g, _p in updates], "pid": os.getpid(), "started": time.time()})
+    data = {"format": RECORD_FORMAT, "start": start, "default": default, "collab": collab, "files": paths,
+            "subjects": [t.subject(g.tag) for t, g, _p in updates], "pid": os.getpid(), "started": time.time()}
+    aside = None
+    if any(pin.install_command() is not None for _t, _g, pin in updates):
+        aside = _aside_path(root)
+        if os.path.lexists(aside):
+            return Result(name, "checks fail", "%s is left from an earlier run; check node_modules by hand and delete it; nothing changed"
+                          % _shown_path(aside, root), notes)
+        data["aside"] = aside
+        data["had_modules"] = os.path.lexists(os.path.join(root, "node_modules"))
+    record = RunRecord.create(root, data)
     try:
-        return _apply_recorded(entry, root, updates, run, default, collab, verb, notes, start, paths, record)
+        return _apply_recorded(entry, root, updates, run, default, collab, verb, notes, start, paths, record, aside,
+                               bool(data.get("had_modules", True)))
     finally:
         record.close()
 
@@ -647,7 +695,8 @@ def _verification_plan(entry: dict, updates: List[Planned], paths: List[str]) ->
 
 
 def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, default: str, collab: bool, verb: str,
-                    notes: List[str], start: str, paths: List[str], record: RunRecord) -> Result:
+                    notes: List[str], start: str, paths: List[str], record: RunRecord, aside: Optional[str] = None,
+                    had: bool = True) -> Result:
     name = entry["name"]
     failure: Optional[Result] = None
     phase = "edit"
@@ -666,7 +715,7 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
         open(run.log_path(name), "wb").close()  # a log folder reused from an earlier run starts empty
         if not have_loader:
             notes = notes + ["no %s; only the commit hooks checked this" % LOADER_FILE]
-        failure = _install(name, root, run, updates, notes)
+        failure = _install(name, root, run, updates, notes, aside)
         if failure is None:
             failure = _quick_checks(name, root, run, commands, notes, have_loader)
         code = 0
@@ -705,20 +754,30 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
                     failure = Result(name, "blocked", "the new commit does not contain the new pin; files restored", notes)
                     break
         if failure is None:
+            if aside and os.path.lexists(aside):  # the new install passed everything; the old one is no longer needed
+                try:
+                    shutil.rmtree(aside)
+                except OSError as exc:
+                    notes = notes + ["could not delete %s (%s); delete it by hand" % (_shown_path(aside, root), exc.strerror or exc)]
             if collab:
                 _git(root, "checkout", "-q", default)
             if _git(root, "status", "--porcelain").stdout.strip():
                 notes = notes + ["the repository is not clean after the run; check it by hand"]
     except BaseException as exc:
-        _rollback(root, start, default, collab)
-        record.remove()
-        _stopped(exc, "verification stopped, edits undone" if phase == "verify" else "edits undone")
+        stuck = _rollback(root, start, default, collab, aside, had)
+        if stuck:  # the record stays: the next run looks again
+            _stopped(exc, "edits undone, but " + stuck + MODULES_WARNING)
+        else:
+            record.remove()
+            _stopped(exc, "verification stopped, edits undone" if phase == "verify" else "edits undone")
         raise
     if failure is not None:
-        _rollback(root, start, default, collab)
+        stuck = _rollback(root, start, default, collab, aside, had)
+        if stuck:
+            failure.detail += "; " + stuck + MODULES_WARNING
         if _git(root, "status", "--porcelain").stdout.strip():
             failure.detail += "; WARNING: the repository is still not clean"  # the record stays: the next run looks again
-        else:
+        elif not stuck:
             record.remove()
         return failure
     if not run.push:
