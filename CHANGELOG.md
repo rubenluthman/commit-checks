@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.9] - Unreleased
+## [0.7.9] - 2026-12-01
 
 - New check `npm-installed`: fails when a package in `node_modules` differs from `package-lock.json` (wrong version, missing, or a broken copy), so local runs no longer test old code. `npm ci` fixes it.
 - `roll-out` puts a repository's old `node_modules` back whenever it undoes a run after `npm ci`, instead of leaving the new install beside the restored lockfile.
