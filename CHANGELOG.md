@@ -2,6 +2,8 @@
 
 ## [0.7.9] - Unreleased
 
+- New check `npm-installed`: fails when a package in `node_modules` differs from `package-lock.json` (wrong version, missing, or a broken copy), so local runs no longer test old code. `npm ci` fixes it.
+
 ## [0.7.8] - 2026-12-01
 
 - `roll-out` runs `npm ci` from the new lockfile before the gate when an npm pin moves, so the gate checks the pinned release and not the consumer's old `node_modules`. A failed install is `CHECKS FAIL`.

@@ -26,6 +26,7 @@ The point of the package is that a check never quietly passes. A missing tool, t
 | release tags | Lightweight release tags |
 | commit messages | Subjects that are not Conventional Commits |
 | settings keys | Swift apps with a `settings_keys` setting: a stored-setting key that is not registered, a registered key gone from the code, a retired key whose migration is missing |
+| installed npm packages | In a repository with a tracked `package-lock.json`, a package in `node_modules` beside it whose version differs from the lockfile, or that is missing or has an unreadable `package.json` (`npm ci` fixes it). Optional packages npm skipped pass; a missing `node_modules` gives a notice. Reads the files only: no npm, no network |
 | rule globs | A `.agents/rules/*.md` rule with `trigger: glob` whose `globs` or `glob` (comma list, braces expand) matches no tracked file. A pattern without `/` matches file names at any depth; one with `/` matches from the repository root, and `**` spans folders. Runs only when the repository tracks such rules |
 | Swift file names | Tracked `.swift` files that are not PascalCase (`Type.swift`, `Type+Extension.swift`); `main.swift` and `Package.swift` are excepted. Runs only when Swift files are tracked |
 | binary media | Staged images, audio, video and archives not matched by `binary_allow`. Off unless `.commit-checks.json` has that key |

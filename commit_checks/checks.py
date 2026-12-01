@@ -11,7 +11,7 @@ import re
 import subprocess
 from typing import Callable, Dict, List, Optional
 
-from . import archive, docs, engine, gitutil, history, names, release, repochecks, rules, swiftchecks, vale
+from . import archive, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, vale
 from .errors import CheckError, Finding
 from .settings import Settings
 
@@ -291,6 +291,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "swift-filenames": lambda ctx: repochecks.check_swift_filenames(ctx),
     "binary-media": lambda ctx: repochecks.check_binary_media(ctx),
     "dashes-plain": lambda ctx: repochecks.check_dashes_plain(ctx),
+    "npm-installed": lambda ctx: npmchecks.check_npm_installed(ctx),
     "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings)],
     "history": lambda ctx: history.scan_history(ctx),
 }
@@ -300,15 +301,15 @@ MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],
     "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "versions",
-                  "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain"],
+                  "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain", "npm-installed"],
     "commit-msg": TEXT + ["conventional-commits"],
     "pre-push": TEXT + ["author-emails", "conventional-commits"],
     "verify": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "hooks-installed", "loader-current", "links",
                       "adr-format", "adr-cites", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
-                      "binary-media", "dashes-plain"],
+                      "binary-media", "dashes-plain", "npm-installed"],
     "ci": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "loader-current", "visibility", "links",
                   "adr-format", "adr-cites", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
-                  "dashes-plain"],
+                  "dashes-plain", "npm-installed"],
 }
 
 
