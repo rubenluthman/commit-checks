@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.7] - Unreleased
+## [0.7.7] - 2026-12-01
 
 - New check `adr-cites`: in a repository with `docs/adr/`, an `ADR-NNNN` in a tracked text file (not `CHANGELOG.md`) must name a record that exists.
 - **Breaking:** the decision-record format accepts only `Status: Active · Date`. `Retired` fails with "delete the record instead"; the index's Status column stays required.
