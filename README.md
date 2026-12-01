@@ -60,7 +60,7 @@ Requirements: `git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that sh
 2. Copy `templates/loader.py` to `scripts/commit-checks` (executable), the three files in `templates/githooks/` to `.githooks/`, and `templates/install-hooks.sh` to `scripts/install-hooks.sh`. Public repositories also copy `templates/workflows/commit-checks.yml` to `.github/workflows/`.
 3. Run `scripts/install-hooks.sh`, and call `scripts/commit-checks verify` from `scripts/verify_commit.sh`.
 
-The loader gets the exact pinned version, from a local clone named by `git config --global commit-checks.path` or else from `source`, and fails if the tag does not point at the pinned commit ID. `verify` fails when the repository's loader differs from the pinned release's template.
+The loader gets the exact pinned version, from a local clone named by `COMMIT_CHECKS_PATH` or `git config --global commit-checks.path`, or else from `source`, and fails if the tag does not point at the pinned commit ID. `verify` fails when the repository's loader differs from the pinned release's template.
 
 ### Allowing a finding
 
