@@ -98,7 +98,8 @@ ADR_DIR = "docs/adr"
 INDEX_PATH = ADR_DIR + "/README.md"
 ADR_FILE = re.compile(r"^(\d{4})-[a-z0-9-]+\.md$")
 HEADINGS = ["## Decision", "## Why", "## What we gave up", "## Revisit if"]
-STATUS_LINE = re.compile(r"^Status: (Active|Retired) · (\d{4}-\d{2}-\d{2})$")
+STATUS_LINE = re.compile(r"^Status: Active · (\d{4}-\d{2}-\d{2})$")
+RETIRED_LINE = re.compile(r"^Status: Retired\b")
 EM_DASH = chr(0x2014)
 VALE_DIRECTIVE = re.compile(r"^<!-- vale [^>]*-->\s*$")
 
@@ -139,9 +140,12 @@ def check_adr_format(ctx) -> List[Finding]:
             errors.append("%s: contains an em dash (U+2014); use a spaced en dash" % label)
         if not title:
             errors.append("%s: first line must be \"# Title\"" % label)
-        sm = STATUS_LINE.match(lines[1] if len(lines) > 1 else "")
-        if not sm:
-            errors.append("%s: second line must be \"Status: Active | Retired · YYYY-MM-DD\"" % label)
+        second = lines[1] if len(lines) > 1 else ""
+        sm = STATUS_LINE.match(second)
+        if RETIRED_LINE.match(second):
+            errors.append("%s: Retired is not a status; delete the record instead (Git keeps it)" % label)
+        elif not sm:
+            errors.append("%s: second line must be \"Status: Active · YYYY-MM-DD\"" % label)
         found = [l for l in lines if l.startswith("## ")]
         if found != HEADINGS:
             errors.append("%s: headings must be exactly Decision, Why, What we gave up, Revisit if, in that order" % label)
@@ -152,7 +156,7 @@ def check_adr_format(ctx) -> List[Finding]:
             end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
             if not any(l.strip() for l in lines[start + 1:end]):
                 errors.append("%s: \"%s\" is empty" % (label, heading[3:]))
-        adrs.append({"id": adr_id, "file": name, "title": title or "", "status": sm.group(1) if sm else ""})
+        adrs.append({"id": adr_id, "file": name, "title": title or "", "status": "Active" if sm else ""})
     if INDEX_PATH not in paths:
         errors.append("%s: file is missing" % INDEX_PATH)
     else:
@@ -172,3 +176,41 @@ def check_adr_format(ctx) -> List[Finding]:
             if not any(a["id"] == adr_id for a in adrs):
                 errors.append("%s: ADR-%s has no matching record" % (INDEX_PATH, adr_id))
     return [Finding("adr-format", "docs/adr", 0, e, "adr-format") for e in errors if not ctx.allowed(Finding("adr-format", "docs/adr", 0, e, "adr-format"))]
+
+
+ADR_CITE = re.compile(r"(?<![A-Za-z0-9_])ADR-(\d{4})(?![0-9])")
+CITE_SKIP = {"CHANGELOG.md"}
+
+
+def check_adr_cites(ctx) -> List[Finding]:
+    """In a repository with `docs/adr/`, every `ADR-NNNN` in a tracked text file names a record that exists.
+    CHANGELOG.md records history and is skipped. A citation of another repository's record is written
+    in words (`handbook decision record 0019`) or covered by an `allow` entry."""
+    paths = gitutil.index_paths(ctx.root)
+    prefix = ADR_DIR + "/"
+    if not any(p.startswith(prefix) for p in paths):
+        return []
+    known = set()
+    for p in paths:
+        m = ADR_FILE.match(p[len(prefix):]) if p.startswith(prefix) else None
+        if m:
+            known.add(m.group(1))
+    # -I skips binary files; exit 1 means no match; any other failure raises CheckError.
+    proc = gitutil.run(["grep", "--cached", "-I", "-n", "-z", "-E", "ADR-[0-9]{4}"], ctx.root, ok=(0, 1))
+    out: List[Finding] = []
+    for hit in proc.stdout.split(b"\n"):
+        if not hit:
+            continue
+        parts = hit.split(b"\0", 2)  # path, line number, line text
+        if len(parts) != 3 or not parts[1].isdigit():
+            raise CheckError("cannot read git grep output")
+        path = parts[0].decode("utf-8", "surrogateescape")
+        if path in CITE_SKIP:
+            continue
+        text = parts[2].decode("utf-8", "replace")
+        for m in ADR_CITE.finditer(text):
+            if m.group(1) not in known:
+                f = Finding("adr-cites", path, int(parts[1]), "ADR-%s has no record in %s" % (m.group(1), ADR_DIR), "adr-cites")
+                if not ctx.allowed(f):
+                    out.append(f)
+    return out

@@ -19,7 +19,8 @@ The point of the package is that a check never quietly passes. A missing tool, t
 | author addresses | Commit authors, committers and tag authors that are not the GitHub noreply address (public repositories). GitHub's own `noreply@github.com` is accepted as a commit's committer only, so pull requests merged on GitHub pass without `email_allow` |
 | visibility | The settings file disagrees with what GitHub says (CI only) |
 | links | Relative Markdown links that do not point at a tracked file or folder, with exact case |
-| decision records | `docs/adr/` records and their index that break the format (title, status line, four headings, no em dash) |
+| decision records | `docs/adr/` records and their index that break the format (title, `Status: Active · Date` line, four headings, no em dash); `Retired` fails, because a record that no longer applies is deleted |
+| decision record citations | In a repository with `docs/adr/`, an `ADR-NNNN` in any tracked text file (except `CHANGELOG.md`) with no record of that number. Cite another repository's record in words (`handbook decision record 0019`), or cover the line with an `allow` entry for `adr-cites` |
 | house style | Vale alerts, with the pinned style package synced when its pin changes |
 | versions | A CHANGELOG whose top release differs from the version source; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
 | release tags | Lightweight release tags |

@@ -108,16 +108,11 @@ class AdrTests(Base):
         r.stage("docs/adr/" + fname(1), record(1, body="We now do something else."))
         self.assertPasses(r.run("verify"))
 
-    def test_retiring_a_record_passes_once_the_index_agrees(self):
+    def test_a_retired_status_fails_and_says_to_delete(self):
         r = self.adrs(2)
         r.stage("docs/adr/" + fname(2), record(2, status="Retired"))
         self.index(r, 2, {2: "Retired"})
-        self.assertPasses(r.run("verify"))
-
-    def test_a_stale_index_status_fails(self):
-        r = self.adrs(2)
-        r.stage("docs/adr/" + fname(2), record(2, status="Retired"))
-        self.assertAdr(r, "ADR-0002 row differs")
+        self.assertAdr(r, "Retired is not a status; delete the record instead")
 
     def test_a_missing_index_row_fails(self):
         r = self.adrs(2)
@@ -155,7 +150,7 @@ class AdrTests(Base):
     def test_an_unrecognized_status_fails(self):
         r = self.adrs(1)
         r.stage("docs/adr/" + fname(1), record(1, status="Accepted"))
-        self.assertAdr(r, "Status: Active | Retired")
+        self.assertAdr(r, "Status: Active · YYYY-MM-DD")
 
     def test_old_frontmatter_fails(self):
         r = self.adrs(1)
@@ -184,7 +179,7 @@ class AdrTests(Base):
 
     def test_the_staged_content_is_checked_not_the_working_copy(self):
         r = self.adrs(1)
-        r.write("docs/adr/" + fname(1), record(1, status="Retired"))  # unstaged
+        r.write("docs/adr/" + fname(1), record(1, status="Accepted"))  # unstaged
         self.assertPasses(r.run("verify"))
         r.git("add", "-A")
         self.assertAdr(r, "ADR-0001 row differs")
@@ -195,7 +190,7 @@ class AdrTests(Base):
         r.stage("docs/adr/" + fname(1), text)
         self.assertPasses(r.run("verify"))
         r.stage("docs/adr/" + fname(1), text.replace("Status: Active", "Status: Accepted"))
-        self.assertAdr(r, "Status: Active | Retired")
+        self.assertAdr(r, "Status: Active · YYYY-MM-DD")
 
     def test_an_exempt_old_format_record_passes(self):
         r = self.adrs(1)
@@ -205,4 +200,65 @@ class AdrTests(Base):
         self.assertAdr(r, "headings") if False else None
         self.assertBlocks(r.run("verify"), "0015")
         r.settings(adr_exempt=["0015"])
+        self.assertPasses(r.run("verify"))
+
+
+class AdrCiteTests(Base):
+    CHECK = "adr-cites"
+    adrs = AdrTests.adrs
+    index = AdrTests.index
+
+    def cite(self, r, text, path="AGENTS.md"):
+        r.stage(path, text)
+        return r
+
+    def test_a_citation_of_an_existing_record_passes(self):
+        r = self.cite(self.adrs(2), "See ADR-0002 and [ADR-0001](docs/adr/%s).\n" % fname(1))
+        self.assertPasses(r.run("verify"))
+        self.assertPasses(r.run("pre-commit"))
+
+    def test_a_citation_of_a_missing_record_fails(self):
+        for where in ("AGENTS.md", "rules/code.md", "src/main.swift", "docs/adr/%s" % fname(1)):
+            with self.subTest(where=where):
+                r = self.adrs(2)
+                text = "// per ADR-0012\n" if where == "src/main.swift" else "per ADR-0012.\n"
+                if where.startswith("docs/adr/"):
+                    text = record(1, body="This follows ADR-0012.")
+                self.cite(r, text, where)
+                self.assertBlocks(r.run("verify"), "FAIL adr-cites: %s:" % where)
+                self.assertBlocks(r.run("pre-commit"), "ADR-0012 has no record")
+
+    def test_a_record_deleted_leaves_its_citation_failing(self):
+        r = self.cite(self.adrs(3), "per ADR-0002\n")
+        r.git("rm", "-q", "-f", "docs/adr/" + fname(2))
+        r.stage("docs/adr/README.md", "# Index\n\n" + "\n".join([index_row(1), index_row(3)]) + "\n")
+        self.assertBlocks(r.run("verify"), "ADR-0002 has no record")
+
+    def test_a_repository_without_records_is_not_checked(self):
+        r = self.cite(self.repo(), "per ADR-0012\n")
+        self.assertPasses(r.run("verify"))
+
+    def test_the_changelog_is_skipped(self):
+        r = self.cite(self.adrs(1), "# Changelog\n\n- Removed ADR-0012.\n", "CHANGELOG.md")
+        self.assertPasses(r.run("verify"))
+
+    def test_longer_numbers_and_identifiers_do_not_match(self):
+        r = self.cite(self.adrs(1), "ADR-00012 and ADR_0012 and XADR-0012 and ADR-12\n")
+        self.assertPasses(r.run("verify"))
+
+    def test_the_staged_text_counts_not_the_working_copy(self):
+        r = self.cite(self.adrs(1), "per ADR-0012\n")
+        r.write("AGENTS.md", "clean\n")
+        self.assertBlocks(r.run("verify"), "ADR-0012 has no record")
+
+    def test_binary_files_are_skipped(self):
+        r = self.adrs(1)
+        r.write("blob.bin", b"ADR-0012\0\0\n", binary=True)
+        r.git("add", "blob.bin")
+        self.assertPasses(r.run("verify"))
+
+    def test_a_citation_of_another_repository_needs_an_allowance(self):
+        r = self.cite(self.adrs(1), "the handbook's ADR-0019 applies\n")
+        self.assertBlocks(r.run("verify"), "ADR-0019 has no record")
+        r.settings(allow=[{"rule": "adr-cites", "path": "AGENTS.md", "reason": "cites another repository's record"}])
         self.assertPasses(r.run("verify"))

@@ -2,7 +2,7 @@
 """Loader for the shared commit-checks package.
 
 Reads .commit-checks.json (release tag and exact commit), gets that exact version from the local
-package folder (git config --global commit-checks.path) or else from the settings' source URL,
+package folder (COMMIT_CHECKS_PATH, or git config --global commit-checks.path) or else from the settings' source URL,
 checks the commit ID, and runs it. Any mismatch fails. Do not edit: `commit-checks verify` fails
 when this file differs from the pinned release's template.
 """
@@ -93,7 +93,7 @@ def main():
             else:
                 source = settings.get("source")
                 if not source:
-                    die("no local package folder (git config --global commit-checks.path) and no source in settings")
+                    die("no local package folder (COMMIT_CHECKS_PATH or git config --global commit-checks.path) and no source in settings")
                 tmp_clone = tempfile.mkdtemp(prefix="clone-", dir=os.path.dirname(cache))
                 code, _o, err = git(["clone", "--quiet", "--no-checkout", source, tmp_clone], clean=True)
                 if code != 0:

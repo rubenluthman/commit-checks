@@ -2,6 +2,10 @@
 
 ## [0.7.7] - Unreleased
 
+- New check `adr-cites`: in a repository with `docs/adr/`, an `ADR-NNNN` in a tracked text file (not `CHANGELOG.md`) must name a record that exists.
+- **Breaking:** the decision-record format accepts only `Status: Active · Date`. `Retired` fails with "delete the record instead"; the index's Status column stays required.
+- The loader's docstring and its "no local package folder" error now name `COMMIT_CHECKS_PATH`.
+
 ## [0.7.6] - 2026-11-29
 
 - **Breaking:** `pins` and `roll-out` no longer know `apple-app-support` and `apple-test-support`, merged into `apple-dev-support`; a list that names either fails with "unknown package".

@@ -280,6 +280,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "visibility": check_visibility,
     "links": lambda ctx: docs.check_links(ctx),
     "adr-format": lambda ctx: docs.check_adr_format(ctx),
+    "adr-cites": lambda ctx: docs.check_adr_cites(ctx),
     "versions": lambda ctx: release.check_versions(ctx),
     "release-tags": lambda ctx: release.check_release_tags(ctx),
     "conventional-commits": lambda ctx: release.check_conventional_commits(ctx),
@@ -298,15 +299,15 @@ TEXT = ["secrets", "home-paths", "emails", "private-names"]
 MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],
-    "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "versions",
+    "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "versions",
                   "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain"],
     "commit-msg": TEXT + ["conventional-commits"],
     "pre-push": TEXT + ["author-emails", "conventional-commits"],
     "verify": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "hooks-installed", "loader-current", "links",
-                      "adr-format", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
+                      "adr-format", "adr-cites", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                       "binary-media", "dashes-plain"],
     "ci": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "loader-current", "visibility", "links",
-                  "adr-format", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
+                  "adr-format", "adr-cites", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                   "dashes-plain"],
 }
 
