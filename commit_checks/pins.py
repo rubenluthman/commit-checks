@@ -63,6 +63,11 @@ class Pin:
             with open(os.path.join(root, rel), "wb") as fh:
                 fh.write(data)
 
+    def install_command(self) -> Optional[List[str]]:
+        """A command that makes the consumer's installed packages match the edited files, run in the consumer before
+        its gate. None when the pin has nothing installed (Swift and the other pins)."""
+        return None
+
     def committed(self, root: str, revision: str) -> bool:
         """True when `revision` holds the new pin. Called after the commit; a False makes the consumer blocked."""
         for rel, data in self.files.items():

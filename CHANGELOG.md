@@ -2,6 +2,8 @@
 
 ## [0.7.8] - Unreleased
 
+- `roll-out` runs `npm ci` from the new lockfile before the gate when an npm pin moves, so the gate checks the pinned release and not the consumer's old `node_modules`. A failed install is `CHECKS FAIL`.
+
 ## [0.7.7] - 2026-12-01
 
 - New check `adr-cites`: in a repository with `docs/adr/`, an `ADR-NNNN` in a tracked text file (not `CHANGELOG.md`) must name a record that exists.

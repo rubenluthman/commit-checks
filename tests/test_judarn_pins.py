@@ -13,6 +13,11 @@ if [ "$1" = view ]; then
   case "$NPM_PUBLISHED" in *"${2##*@}"*) echo "${2##*@}"; exit 0;; esac
   exit 1
 fi
+if [ "$1" = ci ]; then
+  [ -n "$NPM_CI_FAIL" ] && { echo "ci boom" >&2; exit 1; }
+  touch .git/npm-ci-done
+  exit 0
+fi
 for last; do :; done
 v="${last##*@}"
 printf '{\\n  "packages": {\\n    "node_modules/@judarn/ui": {\\n      "version": "%s"\\n    }\\n  }\\n}\\n' "$v" > package-lock.json
@@ -51,9 +56,10 @@ class JudarnBase(RollOutBase):
         git(root, "push", "-q", "origin", "main")
         return root
 
-    def go(self, kind, tag, *flags, published="1.0.1 1.1.0"):
+    def go(self, kind, tag, *flags, published="1.0.1 1.1.0", extra=None):
         env = {"JUDARN_PATH": self.pkg, "NPM_LOG": self.log, "NPM_PUBLISHED": published,
                "PATH": self.bin + os.pathsep + os.environ["PATH"]}
+        env.update(extra or {})
         return self.roll(None, *flags, pins={kind: tag}, env=env)
 
 
@@ -126,6 +132,45 @@ class TestNpmPin(JudarnBase):
         self.assertBlocks(proc)
         self.assertIn("BLOCKED", proc.stdout)
         self.assertUntouched(root, head)
+
+    GATE_AFTER_CI = "#!/bin/sh\ntest -f .git/npm-ci-done || { echo 'gate ran before npm ci'; exit 1; }\n"
+
+    def test_install_from_the_lock_runs_before_the_gate(self):
+        root = self.app("web", self.files())
+        write(os.path.join(root, "scripts/verify_commit.sh"), self.GATE_AFTER_CI, 0o755)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: gate")
+        git(root, "push", "-q", "origin", "main")
+        self.assertPasses(self.go("judarn", "v1.1.0", "--apply"))
+        calls = read(self.log).splitlines()
+        self.assertIn("ci --no-audit --no-fund", calls)
+        self.assertLess(next(i for i, c in enumerate(calls) if c.startswith("install")), calls.index("ci --no-audit --no-fund"))
+
+    def test_no_install_in_a_dry_run_or_for_a_current_pin(self):
+        self.app("web", self.files())
+        self.app("fresh", self.files("1.1.0"))
+        self.assertPasses(self.go("judarn", "v1.1.0"))
+        self.assertNotIn(" ci ", " " + (read(self.log) if os.path.exists(self.log) else ""))
+        self.assertPasses(self.go("judarn", "v1.1.0", "--apply"))
+        self.assertEqual(read(self.log).count("ci --no-audit"), 1)  # web only; fresh was current
+
+    def test_failing_install_holds_the_consumer(self):
+        root = self.app("web", self.files())
+        write(os.path.join(root, "scripts/verify_commit.sh"), "#!/bin/sh\nexit 0\n", 0o755)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: gate")
+        git(root, "push", "-q", "origin", "main")
+        head = self.head(root)
+        proc = self.go("judarn", "v1.1.0", "--apply", extra={"NPM_CI_FAIL": "1"})
+        self.assertBlocks(proc)
+        self.assertIn("npm ci --no-audit --no-fund", proc.stdout)
+        self.assertIn("so the new pins were not checked", proc.stdout)
+        self.assertUntouched(root, head)
+
+    def test_swift_pin_runs_no_install(self):
+        self.app("swiftapp", {"Package.swift": MANIFEST % 'exact: "1.0.0"', "Package.resolved": RESOLVED % (self.sha["v1.0.0"], "1.0.0")})
+        self.assertPasses(self.go("judarn", "v1.1.0", "--apply"))
+        self.assertFalse(os.path.exists(self.log) and " ci " in " " + read(self.log))
 
     def test_no_package_json_entry_is_listed_but_not_found(self):
         self.app("web", {"package.json": '{"dependencies": {"other": "1.0.0"}}\n'})

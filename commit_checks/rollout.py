@@ -580,6 +580,22 @@ def _logged(root: str, argv: List[str], log: str) -> Tuple[int, str]:
     return code, output
 
 
+def _install(name: str, root: str, run: Run, updates: List[Planned], notes: List[str]) -> Optional[Result]:
+    """Before any check, install what the edited pins say (an npm pin: `npm ci` from the new lockfile), so the gate runs
+    against the pinned release and not whatever the consumer had installed. None when it all succeeds."""
+    seen: List[List[str]] = []
+    for _t, _g, pin in updates:
+        argv = pin.install_command()
+        if argv is None or argv in seen:
+            continue
+        seen.append(argv)
+        code, output = _logged(root, argv, run.log_path(name))
+        if code != 0:
+            return Result(name, "checks fail", "`%s` failed (exit %d), so the new pins were not checked; files restored; log: %s"
+                          % (" ".join(argv), code, run.log_path(name)), [_tail(output)] + notes)
+    return None
+
+
 def _quick_checks(name: str, root: str, run: Run, commands: List[Tuple[str, List[str]]], notes: List[str],
                   have_loader: bool) -> Optional[Result]:
     """`commit-checks verify` first, then each `checks` command. None when all pass. `waits` means the version
@@ -650,7 +666,9 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
         open(run.log_path(name), "wb").close()  # a log folder reused from an earlier run starts empty
         if not have_loader:
             notes = notes + ["no %s; only the commit hooks checked this" % LOADER_FILE]
-        failure = _quick_checks(name, root, run, commands, notes, have_loader)
+        failure = _install(name, root, run, updates, notes)
+        if failure is None:
+            failure = _quick_checks(name, root, run, commands, notes, have_loader)
         code = 0
         if failure is None and full and have_script:
             try:

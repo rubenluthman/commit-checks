@@ -751,6 +751,9 @@ class CombinedPin(Pin):
             if part.status == "update":
                 part.write(root)
 
+    def install_command(self) -> Optional[List[str]]:
+        return next((c for p in self.parts if p.status == "update" for c in [p.install_command()] if c), None)
+
     def committed(self, root: str, revision: str) -> bool:
         return all(p.committed(root, revision) for p in self.parts if p.status == "update")
 

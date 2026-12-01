@@ -80,6 +80,11 @@ class NpmPin(Pin):
                 if fh.read() != self.files["package.json"]:
                     raise CheckError("npm rewrote package.json; refusing the edit")
 
+    def install_command(self) -> Optional[List[str]]:
+        # From the lockfile just made, so the gate builds and tests the pinned release, not what node_modules held.
+        # Scripts stay on: the consumer's own `npm ci` runs them, and its build may need them (native binaries).
+        return ["npm", "ci", "--no-audit", "--no-fund"] if self.LOCK in self.files else None
+
     def committed(self, root: str, revision: str) -> bool:
         pkg = gitutil.run(["show", "%s:package.json" % revision], root, ok=(0, 128))
         if pkg.returncode != 0 or pkg.stdout != self.files["package.json"]:
@@ -127,7 +132,7 @@ class NpmJudarnPin:
         notes: List[str] = []
         files = {"package.json": _swap_dep(text, NPM_PACKAGE, want).encode("utf-8")}
         if lock_text is None:
-            notes.append("package-lock.json is missing; not created")
+            notes.append("package-lock.json is missing; not created, and node_modules is not reinstalled for the gate")
         else:
             files[NpmPin.LOCK] = lock_text.encode("utf-8")  # a marker: npm makes the new content in write()
         return NpmPin(spec, files, NPM_PACKAGE, want, notes)
