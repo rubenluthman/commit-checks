@@ -30,14 +30,21 @@ from .consumerlist import Consumers, load_list, not_found_text, not_listed_text
 from .pins import LOADER_FILE, PIN_TYPES, Pin, PinType, Target
 
 OK = {"updated", "would update", "current", "local", "range", "waits"}
-VERIFY_TIMEOUT = 4 * 3600  # a consumer's verification script and each of its commits, which may wait for the machine-wide lock
+VERIFY_TIMEOUT = 4 * 3600  # a consumer's verification script and each of its commits, not counting waits for the lock
 VERIFY_TIMEOUT_ENV = "COMMIT_CHECKS_ROLL_OUT_VERIFY_TIMEOUT"  # seconds; a test seam
+WAIT_LINE = b"heavy-run: waiting for "  # a command that prints this waits for a machine-wide lock; it repeats it
+STARTED_LINE = b"heavy-run: started: "  # and has the lock once it prints this
+WAIT_STALE = 900  # seconds a waiting line holds the clock; a lock tool killed while it waits stops repeating it
+WAIT_STALE_ENV = "COMMIT_CHECKS_ROLL_OUT_WAIT_STALE"  # seconds; a test seam
+POLL = 1.0  # seconds between looks at a running command's output
+GATE_TIMEOUT = 600  # seconds for a package's gate
+GATE_TIMEOUT_ENV = "COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT"  # seconds; a test seam
 WATCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verifywatch.py")
 STOP_GRACE = 10  # seconds between TERM and KILL for a verification's process group
 BUMP_HINT = "bump the version"
 VERIFY_SCRIPT = "scripts/verify_commit.sh"
 CHEAP_PINS = ("commit-checks", "house-style")  # check tools: `commit-checks verify` runs every check a move of them can affect
-QUICK_TIMEOUT = 600  # seconds for `commit-checks verify` and for each command of a `checks` entry
+QUICK_TIMEOUT = 600  # seconds for `commit-checks verify` and for each command of a `checks` entry, waits not counted
 COLLAB_LINE = "Collaborative: use branches and pull requests."
 PR_BRANCH = "ci/shared-pins"
 RECORD = "commit-checks-roll-out.json"  # in the repository's git folder while roll-out edits there
@@ -91,7 +98,7 @@ class Result:
         self.notes = notes or []
 
 
-def run_gate(consumers: Consumers, package: str, tag: str, report: dict) -> Dict[str, Dict[str, str]]:
+def run_gate(consumers: Consumers, package: str, tag: str, report: dict, timeout: float) -> Dict[str, Dict[str, str]]:
     """Run the package's gate once. `{pins}` becomes a temporary file holding the pin report for exactly the
     consumers roll-out is about to act on. Any failure raises CheckError; the caller then holds every consumer."""
     handle, pins_file = tempfile.mkstemp(prefix="commit-checks-pins-", suffix=".json")
@@ -100,7 +107,12 @@ def run_gate(consumers: Consumers, package: str, tag: str, report: dict) -> Dict
             json.dump(report, fh, indent=2)
         argv = [a.replace("{tag}", tag).replace("{pins}", pins_file) for a in consumers.gates[package]]
         try:
-            proc = subprocess.run(argv, cwd=consumers.base, capture_output=True, timeout=600)
+            with subprocess.Popen(argv, cwd=consumers.base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  start_new_session=True) as proc:
+                try:
+                    stdout = proc.communicate(timeout=timeout)[0]
+                finally:
+                    _stop_group(proc)  # what the gate started goes with it, however this ends
         except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError("gate failed to run: %s" % exc)
     finally:
@@ -111,7 +123,7 @@ def run_gate(consumers: Consumers, package: str, tag: str, report: dict) -> Dict
     if proc.returncode != 0:
         raise CheckError("gate exited with %d" % proc.returncode)
     try:
-        data = json.loads(proc.stdout.decode("utf-8"))
+        data = json.loads(stdout.decode("utf-8"))
     except ValueError:
         raise CheckError("gate printed output that is not JSON")
     if not isinstance(data, dict):
@@ -177,12 +189,18 @@ class Run:
         self.apply = apply
         self.push = push
         self.log_dir = log_dir
-        self.verify_timeout = _verify_timeout()
+        self.verify_timeout = _seconds(VERIFY_TIMEOUT_ENV, VERIFY_TIMEOUT)
+        self.wait_stale = _seconds(WAIT_STALE_ENV, WAIT_STALE)
+        self.gate_timeout = _seconds(GATE_TIMEOUT_ENV, GATE_TIMEOUT)
         self.out = sys.stdout
         self.started: Dict[str, float] = {}  # repository name -> monotonic start, for repositories roll-out edited
+        self.waited: Dict[str, float] = {}  # repository name -> seconds its commands waited for the lock
 
     def log_path(self, name: str) -> str:
         return os.path.join(self.log_dir, _log_name(name))
+
+    def add_waited(self, name: str, seconds: float) -> None:
+        self.waited[name] = self.waited.get(name, 0.0) + seconds
 
     def begin(self, name: str, has_script: bool) -> None:
         """Print the START line: roll-out is about to edit this repository, the slow part."""
@@ -209,16 +227,32 @@ def _minutes_text(seconds: float) -> str:
     return "(%d min)" % whole if whole else "(<1 min)"
 
 
-def _verify_timeout() -> float:
-    raw = os.environ.get(VERIFY_TIMEOUT_ENV)
+def _span_text(seconds: float) -> str:
+    whole = int(seconds / 60.0 + 0.5)
+    hours, minutes = divmod(whole, 60)
+    if not whole:
+        return "<1 min"
+    if not hours:
+        return "%d min" % minutes
+    return "%d h %d min" % (hours, minutes) if minutes else "%d h" % hours
+
+
+def _took_text(seconds: float, waited: float) -> str:
+    if not waited > 0:
+        return _minutes_text(seconds)
+    return "(%s, %s of it waiting for the lock)" % (_span_text(seconds), _span_text(waited))
+
+
+def _seconds(env: str, default: float) -> float:
+    raw = os.environ.get(env)
     if raw is None:
-        return float(VERIFY_TIMEOUT)
+        return float(default)
     try:
         value = float(raw)
     except ValueError:
         value = 0.0
     if not value > 0:
-        raise CheckError("%s must be a number of seconds above zero" % VERIFY_TIMEOUT_ENV)
+        raise CheckError("%s must be a number of seconds above zero" % env)
     return value
 
 
@@ -229,6 +263,13 @@ def _limit_text(seconds: float) -> str:
     if whole == seconds and whole % 60 == 0:
         return "%d min" % (whole // 60)
     return "%g s" % seconds
+
+
+def _past_limit_text(limit: float, waited: float) -> str:
+    text = "ran past its %s limit" % _limit_text(limit)
+    if waited > 0:
+        text += " (not counting %s waiting for the lock)" % _span_text(waited)
+    return text
 
 
 def undeclared(root: str, others: List[PinType]) -> List[str]:
@@ -510,9 +551,9 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
 class VerifyTimeout(Exception):
     """The verification ran past its limit and its whole process group was stopped."""
 
-    def __init__(self, limit: float, output: str, log: str):
+    def __init__(self, limit: float, waited: float, output: str, log: str):
         super().__init__("verification timed out")
-        self.limit, self.output, self.log = limit, output, log
+        self.limit, self.waited, self.output, self.log = limit, waited, output, log
 
 
 def _group_alive(pgid: int) -> bool:
@@ -556,13 +597,45 @@ def _stop_group_now(proc: "subprocess.Popen") -> None:
         raise CheckError("could not stop the verification script")
 
 
-def _watched(argv: List[str], root: str, log: str, limit: float, env: Optional[dict]) -> Tuple[int, str, bool]:
+def _await(proc: "subprocess.Popen", log: str, offset: int, limit: float, stale: float) -> Tuple[Optional[int], float]:
+    """Wait for `proc`, whose output goes to `log` from `offset` on. Returns (exit code, or None once the counted time
+    passes `limit`; seconds not counted). Time is not counted while the last WAIT_LINE is under `stale` seconds old and
+    no STARTED_LINE has followed it. Anything else, silence included, counts."""
+    counted = waited = 0.0
+    waiting_at: Optional[float] = None
+    partial = b""
+    last = time.monotonic()
+    with open(log, "rb") as rd:
+        rd.seek(offset)
+        while True:
+            try:
+                return proc.wait(timeout=max(min(POLL, limit - counted), 0.05)), waited
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            lines = (partial + rd.read()).split(b"\n")
+            partial = lines.pop()[:max(len(WAIT_LINE), len(STARTED_LINE))]  # only how a line starts matters
+            for line in lines:
+                if line.startswith(WAIT_LINE):
+                    waiting_at = now
+                elif line.startswith(STARTED_LINE):
+                    waiting_at = None
+            if waiting_at is not None and now - waiting_at < stale:
+                waited += now - last
+            else:
+                counted += now - last
+            last = now
+            if counted >= limit:
+                return None, waited
+
+
+def _watched(argv: List[str], root: str, log: str, limit: float, stale: float,
+             env: Optional[dict]) -> Tuple[int, str, bool, float]:
     """Run one command in the consumer under the watcher, in its own process group, with its output appended to `log`.
-    Returns (exit code, the output this command wrote, timed out). A run past `limit` is stopped as a whole and counts
-    as -1. The group is always stopped on the way out, so a child the command left behind, or an exception, never
-    leaves a test run waiting for the machine-wide lock."""
+    Returns (exit code, the output this command wrote, timed out, seconds it waited for the lock). A run past `limit`,
+    waits not counted (see _await), is stopped as a whole and counts as -1. The group is always stopped on the way out,
+    so a child the command left behind, or an exception, never leaves a test run waiting for the machine-wide lock."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
-    timed_out = False
     with open(log, "ab") as fh:  # appended: the commands that ran first are in this log already
         fh.write(("$ %s\n" % " ".join(argv)).encode("utf-8"))
         fh.flush()
@@ -572,40 +645,42 @@ def _watched(argv: List[str], root: str, log: str, limit: float, env: Optional[d
         proc = subprocess.Popen([sys.executable, "-I", WATCHER, str(STOP_GRACE)] + argv, cwd=root, env=env,
                                 stdin=subprocess.PIPE, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            code = proc.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            code = -1
+            ended, waited = _await(proc, log, start, limit, stale)
         finally:
             try:
                 _stop_group(proc)  # on a timeout, on any exception, and for children a finished command left behind
             finally:
                 proc.stdin.close()
+    timed_out = ended is None
+    code = -1 if ended is None else ended
     with open(log, "rb") as rd:
         rd.seek(start)
         output = rd.read().decode("utf-8", "replace")
     if output and not output.endswith("\n"):
         with open(log, "ab") as fh:
             fh.write(b"\n")
-    return code, output, timed_out
+    return code, output, timed_out, waited
 
 
 def _verify(name: str, root: str, run: Run) -> Tuple[int, str, str]:
     """Run the consumer's verify_commit.sh once, in its own process group. Returns (exit code, output, log path).
     A run past its limit raises VerifyTimeout."""
     log = run.log_path(name)
-    code, output, timed_out = _watched(["./" + VERIFY_SCRIPT], root, log, run.verify_timeout, None)
+    code, output, timed_out, waited = _watched(["./" + VERIFY_SCRIPT], root, log, run.verify_timeout, run.wait_stale, None)
+    run.add_waited(name, waited)
     if timed_out:
-        raise VerifyTimeout(run.verify_timeout, output, log)
+        raise VerifyTimeout(run.verify_timeout, waited, output, log)
     return code, output, log
 
 
-def _logged(root: str, argv: List[str], log: str) -> Tuple[int, str]:
+def _logged(name: str, root: str, argv: List[str], run: Run) -> Tuple[int, str]:
     """Run one short command in the consumer, append its output to the log. A command that cannot run or runs past
-    QUICK_TIMEOUT is a failure, never a pass."""
-    code, output, timed_out = _watched(argv, root, log, QUICK_TIMEOUT, gitutil.clean_env())
+    QUICK_TIMEOUT, waits not counted, is a failure, never a pass."""
+    log = run.log_path(name)
+    code, output, timed_out, waited = _watched(argv, root, log, QUICK_TIMEOUT, run.wait_stale, gitutil.clean_env())
+    run.add_waited(name, waited)
     if timed_out:
-        text = "ran past its %s limit and was stopped\n" % _limit_text(QUICK_TIMEOUT)
+        text = "%s and was stopped\n" % _past_limit_text(QUICK_TIMEOUT, waited)
         with open(log, "ab") as fh:
             fh.write(text.encode("utf-8"))
         output += text
@@ -628,7 +703,7 @@ def _install(name: str, root: str, run: Run, updates: List[Planned], notes: List
                 return Result(name, "checks fail", "could not set node_modules aside (%s); nothing installed; files restored"
                               % (exc.strerror or exc), notes)
         seen.append(argv)
-        code, output = _logged(root, argv, run.log_path(name))
+        code, output = _logged(name, root, argv, run)
         if code != 0:
             return Result(name, "checks fail", "`%s` failed (exit %d), so the new pins were not checked; files restored; log: %s"
                           % (" ".join(argv), code, run.log_path(name)), [_tail(output)] + notes)
@@ -641,14 +716,14 @@ def _quick_checks(name: str, root: str, run: Run, commands: List[Tuple[str, List
     guard wants a bump, so the consumer takes this release with its next version."""
     log = run.log_path(name)
     if have_loader:
-        code, output = _logged(root, ["./" + LOADER_FILE, "verify"], log)
+        code, output = _logged(name, root, ["./" + LOADER_FILE, "verify"], run)
         if code != 0:
             if BUMP_HINT in output:
                 return Result(name, "waits", "waits for its next version", notes)
             return Result(name, "checks fail", "%s verify failed (exit %d); files restored; log: %s" % (LOADER_FILE, code, log),
                           [_tail(output)] + notes)
     for package, argv in commands:
-        code, output = _logged(root, argv, log)
+        code, output = _logged(name, root, argv, run)
         if code != 0:
             return Result(name, "checks fail", "the %s check failed (exit %d); files restored; log: %s" % (package, code, log),
                           [_tail(output)] + notes)
@@ -723,8 +798,8 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             try:
                 code, output, log = _verify(name, root, run)
             except VerifyTimeout as late:
-                failure = Result(name, "checks fail", "%s ran past its %s limit and was stopped; files restored; log: %s"
-                                 % (VERIFY_SCRIPT, _limit_text(late.limit), late.log), [_tail(late.output)] + notes)
+                failure = Result(name, "checks fail", "%s %s and was stopped; files restored; log: %s"
+                                 % (VERIFY_SCRIPT, _past_limit_text(late.limit, late.waited), late.log), [_tail(late.output)] + notes)
                 code = 0
             phase = "commit"
             if failure is None and code != 0:
@@ -739,11 +814,12 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             for ptype, target, pin in updates:
                 subject = ptype.subject(target.tag)
                 _git(root, "add", "--", *sorted(pin.files))
-                code, output, late = _watched(["git", "commit", "-q", "-m", subject], root, run.log_path(name),
-                                              run.verify_timeout, gitutil.clean_env())
+                code, output, late, waited = _watched(["git", "commit", "-q", "-m", subject], root, run.log_path(name),
+                                                      run.verify_timeout, run.wait_stale, gitutil.clean_env())
+                run.add_waited(name, waited)
                 if late:
-                    failure = Result(name, "checks fail", "the commit hook ran past its %s limit and was stopped; files restored; log: %s"
-                                     % (_limit_text(run.verify_timeout), run.log_path(name)), [_tail(output)] + notes)
+                    failure = Result(name, "checks fail", "the commit hook %s and was stopped; files restored; log: %s"
+                                     % (_past_limit_text(run.verify_timeout, waited), run.log_path(name)), [_tail(output)] + notes)
                     break
                 if code != 0:
                     status = "needs a version bump" if BUMP_HINT in output else "blocked"
@@ -916,7 +992,8 @@ def _main(ns: argparse.Namespace) -> int:
             continue
         try:
             moving = [entry for entry, active, _o in plan if any(p.name == ptype.name for p, _t in active)]
-            decisions[ptype.name] = run_gate(consumers, ptype.name, target.tag, pinreport.build(consumers, [ptype], moving, unlisted))
+            decisions[ptype.name] = run_gate(consumers, ptype.name, target.tag, pinreport.build(consumers, [ptype], moving, unlisted),
+                                              run.gate_timeout)
         except CheckError as exc:
             gate_errors[ptype.name] = str(exc)
 
@@ -926,7 +1003,7 @@ def _main(ns: argparse.Namespace) -> int:
     def finish(r: Result) -> None:
         began = run.started.get(r.name)
         if began is not None:
-            r.detail += " " + _minutes_text(time.monotonic() - began)
+            r.detail += " " + _took_text(time.monotonic() - began, run.waited.get(r.name, 0.0))
         results.append(r)
         text = "%-14s %s%s\n" % (r.status.upper(), r.name, (": " + r.detail) if r.detail else "")
         for note in r.notes:

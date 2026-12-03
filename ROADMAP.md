@@ -2,9 +2,6 @@
 
 ## Active
 
-- A roll-out's verify limit (`VERIFY_TIMEOUT`, 4 h, `commit_checks/rollout.py:33`) counts the time the consumer's verification waits for the machine-wide `heavy-run` lock, so when that queue is longer than 4 h the roll-out fails with "ran past its 4 h limit" before a test runs, and the commit hook's run has the same limit. Count only the time after the lock is taken (the verify could report when its heavy step starts), or add a `--timeout` option.
-- `run_gate` (`commit_checks/rollout.py`) runs a package's gate with `subprocess.run` and a 600 s timeout, which ends only the gate's own process: what the gate started (`git`, `tar`, a `node` runner) keeps running. Start the gate in its own process group and end the group on timeout, as `_watched` does for the verify, the `checks` commands and the commit.
-
 ## Icebox
 
 - Let the Judarn editor rewrite `Package.resolved` version 1 and the workspace copies of `Package.resolved` (`X.xcworkspace/...`). Both are read today, and roll-out blocks or notes them instead of editing.

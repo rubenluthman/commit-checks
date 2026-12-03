@@ -2,6 +2,8 @@
 
 ## [0.7.10] - Unreleased
 
+- `roll-out`'s limits no longer count time a command waits for the `heavy-run` lock, and its result and timeout lines name that time. A gate that ends or times out takes everything it started with it.
+
 ## [0.7.9] - 2026-12-01
 
 - New check `npm-installed`: fails when a package in `node_modules` differs from `package-lock.json` (wrong version, missing, or a broken copy), so local runs no longer test old code. `npm ci` fixes it.

@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import mock
 
+from commit_checks import rollout
 from support import Base, env_for
 
 LOADER_V1 = "#!/usr/bin/env python3\n# loader one\n"
@@ -24,6 +26,27 @@ VERIFY_BG_HANG = '#!/bin/sh\nsleep 300 &\necho $! > .git/bg-pid\necho started > 
 HOOK_BG_HANG = '#!/bin/sh\nsleep 300 &\necho $! > .git/bg-pid\nwait\n'
 HOOK_BG_LEAVE = '#!/bin/sh\nsleep 300 &\necho $! > .git/bg-pid\nexit 0\n'
 VERIFY_BG_LEAVE = '#!/bin/sh\nsleep 300 &\necho $! > .git/bg-pid\nexit 0\n'
+# Says it waits for the lock for 8 s, longer than the 5 s limit these scripts run under, then takes the lock and passes.
+WAITS_THEN_PASSES = ('#!/bin/sh\ni=0\nwhile [ $i -lt 8 ]; do\n'
+                     '  echo "heavy-run: waiting for /tmp/x.lock (0 other jobs waiting)" >&2\n  sleep 1\n  i=$((i+1))\ndone\n'
+                     'echo "heavy-run: started: swift test" >&2\nexit 0\n')
+VERIFY_SLOW = '#!/bin/sh\necho "compiling" >&2\nsleep 8\nexit 0\n'
+# One waiting line, then silence, as from a lock tool killed while it waits.
+VERIFY_WAIT_THEN_SILENT = ('#!/bin/sh\nsleep 120 &\necho $! > .git/bg-pid\n'
+                           'echo "heavy-run: waiting for /tmp/x.lock (0 other jobs waiting)" >&2\nwait\n')
+GATE_CHILD = (
+    "import json, os, subprocess, sys, time\n"
+    "here = os.path.dirname(os.path.abspath(__file__))\n"
+    "quiet = {} if sys.argv[1] == 'hang' else {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}\n"
+    "child = subprocess.Popen(['sleep', '300'], **quiet)\n"
+    "with open(os.path.join(here, 'gate-pid'), 'w') as fh:\n"
+    "    fh.write(str(child.pid))\n"
+    "if sys.argv[1] == 'hang':\n"
+    "    time.sleep(300)\n"
+    "print(json.dumps({'alpha': {'decision': 'go', 'reason': 'ok'}}))\n"
+    "sys.stdout.flush()\n"
+    "os._exit(0)\n"
+)
 GH_STUB = '#!/bin/sh\necho "$@" >> "$GH_LOG"\necho https://example.com/acme/repo/pull/7\nexit 0\n'
 GH_FAIL = '#!/bin/sh\necho "gh broke" >&2\nexit 1\n'
 HOOK_BUMP = '#!/bin/sh\necho "code changed under the released tag v1.0.0; bump the version" >&2\nexit 1\n'
@@ -763,6 +786,112 @@ class TestCommitStop(RollOutBase):
         self.assertEqual(self.settings(a)["version"], "v1.1.0")
         pid = self.bg_pid(a)
         wait_until(self, lambda: not pid_alive(pid), "the hook's background child to be gone")
+
+
+class TestLockWait(RollOutBase):
+    """Time a command says it spends waiting for the lock does not count against its limit."""
+    CHECK = ""
+    LIMIT = {"COMMIT_CHECKS_ROLL_OUT_VERIFY_TIMEOUT": "5"}
+
+    def test_a_verify_that_waits_past_its_limit_is_updated_and_names_the_wait(self):
+        root = self.make_consumer("alpha", verify=WAITS_THEN_PASSES)
+        proc = self.roll("v1.1.0", "--apply", env=self.LIMIT)
+        self.assertPasses(proc)
+        self.assertRegex(proc.stdout, r"(?m)^UPDATED        alpha: .*not pushed \(<1 min, <1 min of it waiting for the lock\)$")
+        self.assertEqual(self.settings(root)["version"], "v1.1.0")
+
+    def test_the_same_time_without_waiting_lines_is_past_the_limit(self):
+        root = self.make_consumer("alpha", verify=VERIFY_SLOW)
+        head = self.head(root)
+        proc = self.roll("v1.1.0", "--apply", env=self.LIMIT)
+        self.assertBlocks(proc)
+        self.assertIn("CHECKS FAIL    alpha: scripts/verify_commit.sh ran past its 5 s limit and was stopped; files restored", proc.stdout)
+        self.assertNotIn("waiting for the lock", proc.stdout)
+        self.assertUntouched(root, head)
+
+    def test_a_waiting_line_that_stops_repeating_lets_the_clock_run_again(self):
+        root = self.make_consumer("alpha", verify=VERIFY_WAIT_THEN_SILENT)
+        head = self.head(root)
+        proc = self.roll("v1.1.0", "--apply", env=dict(self.LIMIT, COMMIT_CHECKS_ROLL_OUT_WAIT_STALE="3"))
+        self.assertBlocks(proc)
+        self.assertIn("scripts/verify_commit.sh ran past its 5 s limit (not counting <1 min waiting for the lock) and was stopped; "
+                      "files restored", proc.stdout)
+        self.assertUntouched(root, head)
+        path = os.path.join(root, ".git", "bg-pid")
+        wait_until(self, lambda: os.path.isfile(path) and read(path).strip(), "the fake verify's background pid")
+        pid = int(read(path))
+        wait_until(self, lambda: not pid_alive(pid), "the background child to be gone")
+
+    def test_a_commit_hook_that_waits_past_its_limit_is_not_stopped(self):
+        root = self.make_consumer("alpha", hook=WAITS_THEN_PASSES)
+        proc = self.roll("v1.1.0", "--apply", env=self.LIMIT)
+        self.assertPasses(proc)
+        self.assertIn("of it waiting for the lock)", proc.stdout)
+        self.assertEqual(self.settings(root)["version"], "v1.1.0")
+
+    def test_a_checks_command_does_not_count_its_wait_and_a_timeout_names_it(self):
+        write(os.path.join(self.tmp, "waits.sh"), WAITS_THEN_PASSES, 0o755)
+        write(os.path.join(self.tmp, "silent.sh"), VERIFY_WAIT_THEN_SILENT.replace(".git/", ""), 0o755)
+        with mock.patch.dict(os.environ, {"COMMIT_CHECKS_ROLL_OUT_WAIT_STALE": "3"}):
+            run = rollout.Run(True, False, os.path.join(self.tmp, "logs"))
+        with mock.patch.object(rollout, "QUICK_TIMEOUT", 5):
+            code, output = rollout._logged("alpha", self.tmp, ["./waits.sh"], run)
+            self.assertEqual(code, 0, output)
+            first = run.waited["alpha"]
+            self.assertGreater(first, 5)
+            code, output = rollout._logged("alpha", self.tmp, ["./silent.sh"], run)
+        self.assertEqual(code, -1)
+        self.assertIn("ran past its 5 s limit (not counting <1 min waiting for the lock) and was stopped", output)
+        self.assertGreater(run.waited["alpha"], first)  # a repository's waits add up
+
+    def test_the_waited_time_is_written_in_hours_and_minutes(self):
+        self.assertEqual(rollout._took_text(13200, 10920), "(3 h 40 min, 3 h 2 min of it waiting for the lock)")
+        self.assertEqual(rollout._took_text(7200, 300), "(2 h, 5 min of it waiting for the lock)")
+        self.assertEqual(rollout._took_text(13200, 0), "(220 min)")  # without a wait, the line is as it always was
+        self.assertEqual(rollout._past_limit_text(14400, 18720), "ran past its 4 h limit (not counting 5 h 12 min waiting for the lock)")
+        self.assertEqual(rollout._past_limit_text(14400, 0), "ran past its 4 h limit")
+
+    def test_bad_wait_stale_setting_is_an_error(self):
+        self.make_consumer("alpha", verify=VERIFY_OK)
+        for bad in ("soon", "0", "-5", "nan"):
+            self.assertErrors(self.roll("v1.1.0", "--apply", env={"COMMIT_CHECKS_ROLL_OUT_WAIT_STALE": bad}),
+                              "COMMIT_CHECKS_ROLL_OUT_WAIT_STALE")
+
+
+class TestGateStop(RollOutBase):
+    CHECK = ""
+
+    def gate(self, mode):
+        write(os.path.join(self.tmp, "gate.py"), GATE_CHILD)
+        return self.write_list({"gates": {"commit-checks": [sys.executable, "gate.py", mode]}})
+
+    def assertChildGone(self):
+        path = os.path.join(self.tmp, "gate-pid")
+        wait_until(self, lambda: os.path.isfile(path) and read(path).strip(), "the gate's child pid")
+        pid = int(read(path))
+        wait_until(self, lambda: not pid_alive(pid), "the gate's child to be gone")
+
+    def test_a_gate_past_its_limit_holds_and_leaves_no_child(self):
+        root = self.make_consumer("alpha")
+        head = self.head(root)
+        proc = self.roll("v1.1.0", "--apply", list_path=self.gate("hang"), env={"COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT": "5"})
+        self.assertBlocks(proc)
+        self.assertIn("HELD           alpha: gate failed to run", proc.stdout)
+        self.assertUntouched(root, head)
+        self.assertChildGone()
+
+    def test_a_gate_under_its_limit_decides_and_leaves_no_child(self):
+        root = self.make_consumer("alpha")
+        proc = self.roll("v1.1.0", "--apply", list_path=self.gate("pass"), env={"COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT": "60"})
+        self.assertPasses(proc)
+        self.assertEqual(self.settings(root)["version"], "v1.1.0")
+        self.assertChildGone()
+
+    def test_bad_gate_timeout_setting_is_an_error(self):
+        self.make_consumer("alpha")
+        for bad in ("soon", "0", "-5"):
+            self.assertErrors(self.roll("v1.1.0", list_path=self.gate("pass"), env={"COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT": bad}),
+                              "COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT")
 
 
 class TestLiveOutput(RollOutBase):
