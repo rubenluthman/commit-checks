@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.10] - Unreleased
+## [0.7.10] - 2026-12-03
 
 - `roll-out`'s limits no longer count time a command waits for the `heavy-run` lock, and its result and timeout lines name that time. A gate that ends or times out takes everything it started with it.
 
