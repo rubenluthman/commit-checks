@@ -2,6 +2,8 @@
 
 ## Active
 
+- `run_gate` (`commit_checks/rollout.py`) runs a package's gate with `subprocess.run` and a 600 s timeout, which ends only the gate's own process: what the gate started (`git`, `tar`, a `node` runner) keeps running. Start the gate in its own process group and end the group on timeout, as `_watched` does for the verify, the `checks` commands and the commit.
+
 ## Icebox
 
 - Let the Judarn editor rewrite `Package.resolved` version 1 and the workspace copies of `Package.resolved` (`X.xcworkspace/...`). Both are read today, and roll-out blocks or notes them instead of editing.
