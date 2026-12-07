@@ -38,7 +38,7 @@ Text scans use [gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 (exactly 
 What is scanned:
 
 - On commit: the staged changes, never the files on disk.
-- On push: every commit being pushed, so a secret added and removed again before the push is still found.
+- On push: every pushed commit that no remote has yet, so a secret added and removed again before the push is still found. Commits already on any remote are skipped: they were checked, or accepted, when they got there. A fork that merges its upstream is checked only on its own commits.
 - In `verify` and CI: an exact copy of the staged snapshot, exported to a temporary folder. A secret that was staged and then deleted on disk is found; a secret that only sits in a removed line is not.
 
 Requirements: `git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that ships with macOS works). Nothing else.

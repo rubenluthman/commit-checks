@@ -286,6 +286,23 @@ class AuthorEmailTests(Base):
         proc = r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (new, base))
         self.assertPasses(proc)
 
+    def test_merged_commits_already_on_a_remote_pass(self):
+        """A fork that merges an upstream repository: the upstream's addresses were checked, or accepted, upstream."""
+        r = self.repo(visibility="public", commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("branch", "work")
+        r.git("update-ref", "refs/remotes/origin/work", base)
+        r.stage("up.txt", "up\n")
+        r.git("-c", "user.email=" + email(), "commit", "-q", "-m", "chore: upstream")
+        r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "HEAD").stdout.strip())
+        r.git("checkout", "-q", "work")
+        r.stage("mine.txt", "mine\n")
+        r.commit("feat: mine")
+        r.git("merge", "-q", "--no-ff", "-m", "Merge branch 'main' into work", "main")
+        new = r.git("rev-parse", "HEAD").stdout.strip()
+        proc = r.run("pre-push", use_names=True, stdin="refs/heads/work %s refs/heads/work %s\n" % (new, base))
+        self.assertPasses(proc)
+
     GH = "noreply@github." + "com"
 
     def _pr_merge(self, author="1+t@users.noreply.github.com", committer=None):

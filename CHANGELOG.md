@@ -3,6 +3,7 @@
 ## [0.7.11] - Unreleased
 
 - `roll-out` runs `git push`, `gh pr create` and each gate like its other commands: nothing they start outlives it, even when it is killed, and waits for the `heavy-run` lock do not count toward their limits. A failed gate now says the last line it wrote to stderr.
+- `pre-push` skips commits that are already on a remote when the pushed branch exists there too, as it already did for a new branch. A fork that merges its upstream no longer fails on the upstream's commits. When the remote branch has moved past what this clone has, the push still stops with an error until you fetch.
 
 ## [0.7.10] - 2026-12-03
 

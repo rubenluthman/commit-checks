@@ -12,7 +12,7 @@ from .errors import CheckError, Finding
 USAGE = """usage: commit-checks MODE
   pre-commit            scan what is staged (the pre-commit hook)
   commit-msg FILE       scan a commit message (the commit-msg hook)
-  pre-push              scan every commit about to be pushed (the pre-push hook; reads refs on stdin)
+  pre-push              scan every pushed commit that no remote has yet (the pre-push hook; reads refs on stdin)
   verify                scan an exact copy of the staged snapshot, and check the repository set-up
   ci                    verify, for CI; scans COMMIT_CHECKS_RANGE too when set
   scan-archive FILE...  scan a release archive (tar, tgz or zip) before it is published
@@ -50,7 +50,10 @@ def _ref_ranges(root: str, stdin_text: str) -> List[str]:
         _lref, lsha, _rref, rsha = parts
         if lsha == ZERO:
             continue  # a deletion pushes no commits
-        ranges.append(lsha + " --not --remotes" if rsha == ZERO else "%s..%s" % (rsha, lsha))
+        # A commit already on any remote was checked, or accepted, when it got there: a fork that merges its
+        # upstream must not fail on the upstream's commits. rsha stays in the exclusion because the
+        # remote-tracking refs can be stale; a rsha missing here makes git log fail, which is an error.
+        ranges.append(lsha + " --not --remotes" if rsha == ZERO else "%s --not %s --remotes" % (lsha, rsha))
     return ranges
 
 

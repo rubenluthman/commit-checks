@@ -397,3 +397,55 @@ class CommitMessageTests(Base):
         ok = r.commit("fix: fine")
         proc = r.run("pre-push", stdin="refs/heads/main %s refs/heads/main %s\n" % (ok, new))
         self.assertPasses(proc)
+
+    def _fork_branch(self):
+        """A fork's work branch that already exists on the remote, with the upstream's main merged in.
+        The upstream's commits have non-conventional subjects and sit on origin/main already."""
+        r = self.repo(commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("branch", "work")
+        r.git("update-ref", "refs/remotes/origin/work", base)
+        r.stage("up1.txt", "1\n")
+        r.commit("Update the readme")
+        r.stage("up2.txt", "2\n")
+        upstream = r.commit("added a thing")
+        r.git("update-ref", "refs/remotes/origin/main", upstream)
+        r.git("checkout", "-q", "work")
+        r.stage("mine.txt", "mine\n")
+        r.commit("feat: my change")
+        return r, base
+
+    def _merge(self, r, branch):
+        r.git("merge", "-q", "--no-ff", "-m", "Merge branch '%s' into work" % branch, branch)
+        return r.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_merged_commits_already_on_a_remote_pass(self):
+        r, base = self._fork_branch()
+        new = self._merge(r, "main")
+        proc = r.run("pre-push", stdin="refs/heads/work %s refs/heads/work %s\n" % (new, base))
+        self.assertPasses(proc)
+
+    def test_an_own_bad_subject_beside_merged_remote_commits_fails(self):
+        r, base = self._fork_branch()
+        self._merge(r, "main")
+        r.stage("more.txt", "more\n")
+        new = r.commit("my own change")
+        proc = r.run("pre-push", stdin="refs/heads/work %s refs/heads/work %s\n" % (new, base))
+        self.assertBlocks(proc, "FAIL conventional-commits")
+        self.assertEqual(proc.stderr.count("FAIL conventional-commits"), 1, proc.stderr)
+
+    def test_a_merged_commit_on_no_remote_is_checked(self):
+        r, base = self._fork_branch()
+        r.git("checkout", "-q", "-b", "local-only", base)
+        r.stage("local.txt", "local\n")
+        r.commit("local work")
+        r.git("checkout", "-q", "work")
+        new = self._merge(r, "local-only")
+        proc = r.run("pre-push", stdin="refs/heads/work %s refs/heads/work %s\n" % (new, base))
+        self.assertBlocks(proc, "FAIL conventional-commits")
+
+    def test_a_remote_commit_missing_here_is_an_error(self):
+        r, _base = self._fork_branch()
+        new = self._merge(r, "main")
+        proc = r.run("pre-push", stdin="refs/heads/work %s refs/heads/work %s\n" % (new, "c" * 40))
+        self.assertErrors(proc, "git log failed")
