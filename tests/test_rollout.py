@@ -459,6 +459,32 @@ class TestGate(RollOutBase):
         self.assertEqual(self.settings(a)["version"], "v1.0.0")
         self.assertEqual(self.settings(b)["version"], "v1.0.0")
         self.assertEqual(proc.stdout.count("HELD"), 2)
+        self.assertIn("HELD           alpha: gate exited with 3\n", proc.stdout)  # no stderr, so no colon part
+
+    def test_a_failing_gate_says_why_and_logs_its_stderr(self):
+        root = self.make_consumer("alpha")
+        head = self.head(root)
+        write(os.path.join(self.tmp, "gate.py"), "import sys\nprint('{}')\n"
+              "sys.stderr.write('reading pins\\ncannot read the pins file\\n\\n')\nsys.exit(1)\n")
+        logs = os.path.join(self.tmp, "logs")
+        lst = self.write_list({"gates": {"commit-checks": [sys.executable, "gate.py"]}})
+        proc = self.roll("v1.1.0", "--apply", "--log-dir", logs, list_path=lst)
+        self.assertBlocks(proc)
+        self.assertIn("HELD           alpha: gate exited with 1: cannot read the pins file\n", proc.stdout)
+        self.assertUntouched(root, head)
+        log = read(os.path.join(logs, "gate-commit-checks.log"))
+        self.assertIn("reading pins\ncannot read the pins file\n", log)
+        self.assertNotIn("{}\n", log)  # stdout is the answer, not part of the log
+
+    def test_a_gate_that_cannot_start_holds_and_a_dry_run_leaves_no_file(self):
+        self.make_consumer("alpha")
+        temp = os.path.join(self.tmp, "temp")
+        os.makedirs(temp)
+        lst = self.write_list({"gates": {"commit-checks": ["./no-such-gate"]}})
+        proc = self.roll("v1.1.0", list_path=lst, env={"TMPDIR": temp})
+        self.assertBlocks(proc)
+        self.assertIn("HELD           alpha: gate exited with 127: cannot run ./no-such-gate", proc.stdout)
+        self.assertEqual([n for n in os.listdir(temp) if n.startswith("commit-checks-")], [])
 
     def test_bad_json_holds_everything(self):
         a, b = self.two()
@@ -876,8 +902,33 @@ class TestGateStop(RollOutBase):
         head = self.head(root)
         proc = self.roll("v1.1.0", "--apply", list_path=self.gate("hang"), env={"COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT": "5"})
         self.assertBlocks(proc)
-        self.assertIn("HELD           alpha: gate failed to run", proc.stdout)
+        self.assertIn("HELD           alpha: gate ran past its 5 s limit and was stopped\n", proc.stdout)
         self.assertUntouched(root, head)
+        self.assertChildGone()
+
+    def test_a_gate_that_waits_past_its_limit_still_decides(self):
+        root = self.make_consumer("alpha")
+        write(os.path.join(self.tmp, "gate.sh"),
+              WAITS_THEN_PASSES.replace("exit 0\n", "echo '{\"alpha\": {\"decision\": \"go\"}}'\n"), 0o755)
+        lst = self.write_list({"gates": {"commit-checks": ["./gate.sh"]}})
+        proc = self.roll("v1.1.0", "--apply", list_path=lst, env={"COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT": "5"})
+        self.assertPasses(proc)
+        self.assertEqual(self.settings(root)["version"], "v1.1.0")
+
+    def test_a_killed_roll_out_leaves_no_gate_child(self):
+        self.make_consumer("alpha")
+        path = os.path.join(self.tmp, "gate-pid")
+
+        def kill_leftover():
+            if os.path.isfile(path) and read(path).strip() and pid_alive(int(read(path))):
+                os.kill(int(read(path)), signal.SIGKILL)
+
+        self.addCleanup(kill_leftover)
+        proc = self.roll_started("v1.1.0", "--apply", "--log-dir", os.path.join(self.tmp, "logs"),
+                                 list_path=self.gate("hang"), env={"TMPDIR": self.tmp})
+        wait_until(self, lambda: os.path.isfile(path) and read(path).strip(), "the gate's child pid")
+        self.assertTrue(pid_alive(int(read(path))))
+        proc.kill()
         self.assertChildGone()
 
     def test_a_gate_under_its_limit_decides_and_leaves_no_child(self):
@@ -892,6 +943,58 @@ class TestGateStop(RollOutBase):
         for bad in ("soon", "0", "-5"):
             self.assertErrors(self.roll("v1.1.0", list_path=self.gate("pass"), env={"COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT": bad}),
                               "COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT")
+
+
+class TestPushStop(RollOutBase):
+    """`git push` and `gh pr create` run under the watcher with their own limit."""
+    CHECK = ""
+    LIMIT = {"COMMIT_CHECKS_ROLL_OUT_PUSH_TIMEOUT": "5"}
+
+    def pre_push(self, root, script):
+        write(os.path.join(root, ".git", "hooks", "pre-push"), script, 0o755)
+
+    def assertStoppedAndRecorded(self, root, proc, text):
+        self.assertBlocks(proc)
+        self.assertIn("BLOCKED        alpha: %s ran past its 5 s limit and was stopped; the next run checks the commits "
+                      "against origin; log: " % text, proc.stdout)
+        self.assertNotIn("timed out after", proc.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(root, ".git", rollout.RECORD)))
+        path = os.path.join(root, ".git", "bg-pid")
+        wait_until(self, lambda: os.path.isfile(path) and read(path).strip(), "the background pid")
+        pid = int(read(path))
+        wait_until(self, lambda: not pid_alive(pid), "the background child to be gone")
+
+    def test_a_push_past_its_limit_is_blocked_keeps_the_record_and_leaves_no_child(self):
+        root = self.make_consumer("alpha")
+        head = self.head(root)
+        self.pre_push(root, HOOK_BG_HANG)
+        proc = self.roll("v1.1.0", "--apply", "--push", env=self.LIMIT)
+        self.assertStoppedAndRecorded(root, proc, "committed, but git push")
+        self.assertEqual(git(root, "ls-remote", "origin", "refs/heads/main").split()[0], head)
+
+    def test_gh_past_its_limit_is_blocked_keeps_the_record_and_leaves_no_child(self):
+        root = self.make_consumer("alpha", agents=TestCollaborative.AGENTS)
+        stub = os.path.join(self.tmp, "stub-bin")
+        write(os.path.join(stub, "gh"), HOOK_BG_HANG, 0o755)
+        env = dict(self.LIMIT, PATH=stub + os.pathsep + os.environ.get("PATH", ""))
+        proc = self.roll("v1.1.0", "--apply", "--push", env=env)
+        self.assertStoppedAndRecorded(root, proc, "branch pushed, but gh pr create")
+
+    def test_a_push_that_waits_past_its_limit_is_updated(self):
+        root = self.make_consumer("alpha")
+        self.pre_push(root, WAITS_THEN_PASSES)
+        logs = os.path.join(self.tmp, "logs")
+        proc = self.roll("v1.1.0", "--apply", "--push", "--log-dir", logs, env={"COMMIT_CHECKS_ROLL_OUT_PUSH_TIMEOUT": "5"})
+        self.assertPasses(proc)
+        self.assertRegex(proc.stdout, r"(?m)^UPDATED        alpha: .*, pushed \(.*of it waiting for the lock\)$")
+        self.assertEqual(git(root, "ls-remote", "origin", "refs/heads/main").split()[0], self.head(root))
+        self.assertIn("heavy-run: started: ", read(os.path.join(logs, "alpha.log")))  # the push's output is in the log
+
+    def test_bad_push_timeout_setting_is_an_error(self):
+        self.make_consumer("alpha")
+        for bad in ("soon", "0", "-5"):
+            self.assertErrors(self.roll("v1.1.0", env={"COMMIT_CHECKS_ROLL_OUT_PUSH_TIMEOUT": bad}),
+                              "COMMIT_CHECKS_ROLL_OUT_PUSH_TIMEOUT")
 
 
 class TestLiveOutput(RollOutBase):

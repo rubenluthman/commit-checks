@@ -1,4 +1,5 @@
-"""Runs one of a consumer's commands (verification script, quick check, commit) for roll-out, and stops it if roll-out dies.
+"""Runs one command (verification script, quick check, commit, push, pull request, gate) for roll-out, and stops it if
+roll-out dies.
 
 Started by roll-out as `python verifywatch.py GRACE ARGV...` in a new session, so this process leads the process group
 the script and its children join. Roll-out holds the write end of this process's standard input. When that end closes
@@ -36,7 +37,7 @@ def main(argv) -> int:
     grace, command = float(argv[1]), argv[2:]
     signal.signal(signal.SIGTERM, lambda *_a: None)  # a handler, not SIG_IGN: the script must not inherit an ignore
     try:
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)  # output goes to roll-out's log
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL)  # inherits where roll-out sent the output
     except OSError as exc:
         sys.stderr.write("cannot run %s: %s\n" % (command[0], exc.strerror))
         return 127

@@ -2,6 +2,8 @@
 
 ## [0.7.11] - Unreleased
 
+- `roll-out` runs `git push`, `gh pr create` and each gate like its other commands: nothing they start outlives it, even when it is killed, and waits for the `heavy-run` lock do not count toward their limits. A failed gate now says the last line it wrote to stderr.
+
 ## [0.7.10] - 2026-12-03
 
 - `roll-out`'s limits no longer count time a command waits for the `heavy-run` lock, and its result and timeout lines name that time. A gate that ends or times out takes everything it started with it.

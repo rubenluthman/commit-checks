@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import IO, Dict, List, Optional, Tuple
 
 from . import gitutil
 from .errors import CheckError
@@ -39,6 +39,8 @@ WAIT_STALE_ENV = "COMMIT_CHECKS_ROLL_OUT_WAIT_STALE"  # seconds; a test seam
 POLL = 1.0  # seconds between looks at a running command's output
 GATE_TIMEOUT = 600  # seconds for a package's gate
 GATE_TIMEOUT_ENV = "COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT"  # seconds; a test seam
+PUSH_TIMEOUT = 300  # seconds for `git push` and for `gh pr create`
+PUSH_TIMEOUT_ENV = "COMMIT_CHECKS_ROLL_OUT_PUSH_TIMEOUT"  # seconds; a test seam
 WATCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verifywatch.py")
 STOP_GRACE = 10  # seconds between TERM and KILL for a verification's process group
 BUMP_HINT = "bump the version"
@@ -98,30 +100,42 @@ class Result:
         self.notes = notes or []
 
 
-def run_gate(consumers: Consumers, package: str, tag: str, report: dict, timeout: float) -> Dict[str, Dict[str, str]]:
+def run_gate(consumers: Consumers, package: str, tag: str, report: dict, run: "Run") -> Dict[str, Dict[str, str]]:
     """Run the package's gate once. `{pins}` becomes a temporary file holding the pin report for exactly the
-    consumers roll-out is about to act on. Any failure raises CheckError; the caller then holds every consumer."""
-    handle, pins_file = tempfile.mkstemp(prefix="commit-checks-pins-", suffix=".json")
+    consumers roll-out is about to act on. Its stdout is the answer; its stderr goes to `gate-<package>.log`, or to a
+    temporary file in a dry run. Any failure raises CheckError; the caller then holds every consumer."""
+    temporary: List[str] = []
     try:
+        handle, pins_file = tempfile.mkstemp(prefix="commit-checks-pins-", suffix=".json")
+        temporary.append(pins_file)
         with os.fdopen(handle, "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=2)
         argv = [a.replace("{tag}", tag).replace("{pins}", pins_file) for a in consumers.gates[package]]
-        try:
-            with subprocess.Popen(argv, cwd=consumers.base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  start_new_session=True) as proc:
-                try:
-                    stdout = proc.communicate(timeout=timeout)[0]
-                finally:
-                    _stop_group(proc)  # what the gate started goes with it, however this ends
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise CheckError("gate failed to run: %s" % exc)
+        if run.log_dir:
+            log = run.log_path("gate-" + package)
+            os.makedirs(run.log_dir, exist_ok=True)
+            open(log, "wb").close()  # a log folder reused from an earlier run starts empty
+        else:
+            handle, log = tempfile.mkstemp(prefix="commit-checks-gate-", suffix=".log")
+            os.close(handle)
+            temporary.append(log)
+        with tempfile.TemporaryFile() as answer:
+            code, errors, late, waited = _watched(argv, consumers.base, log, run.gate_timeout, run.wait_stale, None, stdout=answer)
+            answer.seek(0)
+            stdout = answer.read()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CheckError("gate failed to run: %s" % exc)
     finally:
-        try:
-            os.unlink(pins_file)
-        except OSError:
-            pass
-    if proc.returncode != 0:
-        raise CheckError("gate exited with %d" % proc.returncode)
+        for path in temporary:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    if late:
+        raise CheckError("gate %s and was stopped" % _past_limit_text(run.gate_timeout, waited))
+    if code != 0:
+        said = [line.strip() for line in errors.splitlines() if line.strip()]
+        raise CheckError("gate exited with %d%s" % (code, ": " + said[-1] if said else ""))
     try:
         data = json.loads(stdout.decode("utf-8"))
     except ValueError:
@@ -192,6 +206,7 @@ class Run:
         self.verify_timeout = _seconds(VERIFY_TIMEOUT_ENV, VERIFY_TIMEOUT)
         self.wait_stale = _seconds(WAIT_STALE_ENV, WAIT_STALE)
         self.gate_timeout = _seconds(GATE_TIMEOUT_ENV, GATE_TIMEOUT)
+        self.push_timeout = _seconds(PUSH_TIMEOUT_ENV, PUSH_TIMEOUT)
         self.out = sys.stdout
         self.started: Dict[str, float] = {}  # repository name -> monotonic start, for repositories roll-out edited
         self.waited: Dict[str, float] = {}  # repository name -> seconds its commands waited for the lock
@@ -566,14 +581,14 @@ def _group_alive(pgid: int) -> bool:
     return True
 
 
-def _stop_group(proc: "subprocess.Popen") -> None:
-    """Stop the script and everything it started: TERM the group, wait up to STOP_GRACE seconds, then KILL it.
+def _stop_group(proc: "subprocess.Popen", command: str) -> None:
+    """Stop the command and everything it started: TERM the group, wait up to STOP_GRACE seconds, then KILL it.
     `subprocess.run` would kill only the direct child, and a test run it started would go on holding the machine-wide lock."""
     with _signals_ignored():
-        _stop_group_now(proc)
+        _stop_group_now(proc, command)
 
 
-def _stop_group_now(proc: "subprocess.Popen") -> None:
+def _stop_group_now(proc: "subprocess.Popen", command: str) -> None:
     pgid = proc.pid  # start_new_session made it the leader of its own group
     if _group_alive(pgid):
         try:
@@ -594,7 +609,7 @@ def _stop_group_now(proc: "subprocess.Popen") -> None:
     try:
         proc.wait(timeout=STOP_GRACE)
     except subprocess.TimeoutExpired:
-        raise CheckError("could not stop the verification script")
+        raise CheckError("could not stop %s" % command)
 
 
 def _await(proc: "subprocess.Popen", log: str, offset: int, limit: float, stale: float) -> Tuple[Optional[int], float]:
@@ -630,9 +645,10 @@ def _await(proc: "subprocess.Popen", log: str, offset: int, limit: float, stale:
 
 
 def _watched(argv: List[str], root: str, log: str, limit: float, stale: float,
-             env: Optional[dict]) -> Tuple[int, str, bool, float]:
-    """Run one command in the consumer under the watcher, in its own process group, with its output appended to `log`.
-    Returns (exit code, the output this command wrote, timed out, seconds it waited for the lock). A run past `limit`,
+             env: Optional[dict], stdout: Optional[IO[bytes]] = None) -> Tuple[int, str, bool, float]:
+    """Run one command in `root` under the watcher, in its own process group, with its output appended to `log`. With
+    `stdout`, the command's stdout goes there instead and only its stderr goes to the log. Returns (exit code, the output
+    this command wrote to the log, timed out, seconds it waited for the lock). A run past `limit`,
     waits not counted (see _await), is stopped as a whole and counts as -1. The group is always stopped on the way out,
     so a child the command left behind, or an exception, never leaves a test run waiting for the machine-wide lock."""
     os.makedirs(os.path.dirname(log), exist_ok=True)
@@ -643,12 +659,15 @@ def _watched(argv: List[str], root: str, log: str, limit: float, stale: float,
         # The watcher leads the new group and stops it if this process dies: a SIGKILL cannot be caught here.
         # close_fds (the default) keeps the pipe's write end in this process alone.
         proc = subprocess.Popen([sys.executable, "-I", WATCHER, str(STOP_GRACE)] + argv, cwd=root, env=env,
-                                stdin=subprocess.PIPE, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                                stdin=subprocess.PIPE, stdout=fh if stdout is None else stdout, stderr=fh,
+                                start_new_session=True)
         try:
             ended, waited = _await(proc, log, start, limit, stale)
         finally:
             try:
-                _stop_group(proc)  # on a timeout, on any exception, and for children a finished command left behind
+                # On a timeout, on any exception, and for children a finished command left behind. The error names the
+                # command by its first line only: a pull request's body is one of the arguments.
+                _stop_group(proc, " ".join(argv).splitlines()[0])
             finally:
                 proc.stdin.close()
     timed_out = ended is None
@@ -860,7 +879,8 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
         record.remove()
         return Result(name, "updated", verb + (", committed on %s, not pushed" % PR_BRANCH if collab else ", not pushed"), notes)
     try:  # a stop from here on leaves the commits and the record: the next run sees whether the push landed
-        result = _open_pull_request(name, root, updates, default, verb, notes) if collab else _push(name, root, default, verb, notes)
+        result = (_open_pull_request(name, root, updates, default, verb, notes, run) if collab
+                  else _push(name, root, default, verb, notes, run))
     except BaseException as exc:
         _stopped(exc, "the commits stay and the push is not confirmed; the next run checks them against origin")
         raise
@@ -868,33 +888,44 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
     return result
 
 
-def _push(name: str, root: str, default: str, verb: str, notes: List[str]) -> Result:
-    sent = subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/heads/" + default], cwd=root,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, env=gitutil.clean_env())
-    if sent.returncode != 0:
-        return Result(name, "blocked", "committed, but the push failed", [_tail(sent.stdout.decode("utf-8", "replace"))] + notes)
+def _send(name: str, root: str, argv: List[str], env: Optional[dict], run: Run, done: str, what: str) -> Tuple[int, str]:
+    """Run `git push` or `gh pr create`, with its output appended to the consumer's log. One past its limit raises, so
+    the run record stays: it may have landed. `done` is what had succeeded before it, `what` its short name."""
+    log = run.log_path(name)
+    code, output, late, waited = _watched(argv, root, log, run.push_timeout, run.wait_stale, env)
+    run.add_waited(name, waited)
+    if late:
+        raise CheckError("%s, but %s %s and was stopped; the next run checks the commits against origin; log: %s"
+                         % (done, what, _past_limit_text(run.push_timeout, waited), log))
+    return code, output
+
+
+def _push(name: str, root: str, default: str, verb: str, notes: List[str], run: Run) -> Result:
+    code, output = _send(name, root, ["git", "push", "-q", "origin", "HEAD:refs/heads/" + default], gitutil.clean_env(),
+                         run, "committed", "git push")
+    if code != 0:
+        return Result(name, "blocked", "committed, but the push failed", [_tail(output)] + notes)
     return Result(name, "updated", verb + ", pushed", notes)
 
 
-def _open_pull_request(name: str, root: str, updates: List[Planned], default: str, verb: str, notes: List[str]) -> Result:
-    sent = subprocess.run(["git", "push", "-q", "origin", "%s:refs/heads/%s" % (PR_BRANCH, PR_BRANCH)], cwd=root,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, env=gitutil.clean_env())
-    if sent.returncode != 0:
-        return Result(name, "blocked", "committed on %s, but the push failed" % PR_BRANCH,
-                      [_tail(sent.stdout.decode("utf-8", "replace"))] + notes)
+def _open_pull_request(name: str, root: str, updates: List[Planned], default: str, verb: str, notes: List[str],
+                       run: Run) -> Result:
+    code, output = _send(name, root, ["git", "push", "-q", "origin", "%s:refs/heads/%s" % (PR_BRANCH, PR_BRANCH)],
+                         gitutil.clean_env(), run, "committed", "git push")
+    if code != 0:
+        return Result(name, "blocked", "committed on %s, but the push failed" % PR_BRANCH, [_tail(output)] + notes)
     subjects = [t.subject(g.tag) for t, g, _p in updates]
     title = subjects[0] if len(subjects) == 1 else "ci: update the shared pins"
     body = "Moves the shared pins, one commit each:\n\n" + "\n".join("- " + s for s in subjects) + \
            "\n\n`./scripts/verify_commit.sh` passed on the new pins before the commits were made.\n"
     try:
-        made = subprocess.run(["gh", "pr", "create", "--base", default, "--head", PR_BRANCH, "--title", title, "--body", body],
-                              cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+        code, output = _send(name, root, ["gh", "pr", "create", "--base", default, "--head", PR_BRANCH, "--title", title,
+                                          "--body", body], None, run, "branch pushed", "gh pr create")
     except (OSError, subprocess.SubprocessError) as exc:
         return Result(name, "blocked", "branch pushed, but gh failed to run: %s" % exc, notes)
-    text = made.stdout.decode("utf-8", "replace")
-    if made.returncode != 0:
-        return Result(name, "blocked", "branch pushed, but the pull request failed", [_tail(text)] + notes)
-    return Result(name, "updated", "%s, pull request opened: %s" % (verb, _tail(text, 1)), notes)
+    if code != 0:
+        return Result(name, "blocked", "branch pushed, but the pull request failed", [_tail(output)] + notes)
+    return Result(name, "updated", "%s, pull request opened: %s" % (verb, _tail(output, 1)), notes)
 
 
 def parse(argv: List[str]) -> argparse.Namespace:
@@ -993,7 +1024,7 @@ def _main(ns: argparse.Namespace) -> int:
         try:
             moving = [entry for entry, active, _o in plan if any(p.name == ptype.name for p, _t in active)]
             decisions[ptype.name] = run_gate(consumers, ptype.name, target.tag, pinreport.build(consumers, [ptype], moving, unlisted),
-                                              run.gate_timeout)
+                                              run)
         except CheckError as exc:
             gate_errors[ptype.name] = str(exc)
 
