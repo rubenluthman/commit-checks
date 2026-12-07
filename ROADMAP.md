@@ -2,6 +2,8 @@
 
 ## Active
 
+- Keep a repository's notes and held-pin text in its result line when `git push` or `gh pr create` is stopped at its limit. Today the stop raises a `CheckError` from `_send` (`commit_checks/rollout.py`), and `process()` builds a bare `BLOCKED` result from its text, so the notes collected before the push are lost.
+
 ## Icebox
 
 - Let the Judarn editor rewrite `Package.resolved` version 1 and the workspace copies of `Package.resolved` (`X.xcworkspace/...`). Both are read today, and roll-out blocks or notes them instead of editing.
