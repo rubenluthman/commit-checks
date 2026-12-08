@@ -167,6 +167,16 @@ class OpenTests(OpenReleaseBase):
                 self.assertErrors(r.run("open"))
                 self.assertErrors(r.run("release"))
 
+    def test_refuses_a_branch_other_than_main(self):
+        r = self.npm_repo()
+        r.git("checkout", "-q", "-b", "feature")
+        self.assertErrors(r.run("open"), "not main")
+        self.assertErrors(r.run("open", "--dry-run"), "not main")
+        r.git("checkout", "-q", "--detach")
+        self.assertErrors(r.run("open"), "not main")
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(r.git("log", "-1", "--format=%s").stdout.strip(), "chore: start")
+
     def test_dirty_version_file_is_refused_but_other_edits_are_not_committed(self):
         r = self.npm_repo()
         r.write("notes.txt", "mine\n")

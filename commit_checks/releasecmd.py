@@ -207,6 +207,14 @@ def _current_version(sources: List[dict], texts: Dict[str, str]) -> str:
     return found[0][1]
 
 
+def _require_main(root: str) -> None:
+    # A version opened or released off main is not what the version guard on main sees, and a branch that opens
+    # one can clash with the version another session opens on main.
+    branch = _out(["rev-parse", "--abbrev-ref", "HEAD"], root)
+    if branch != BRANCH:
+        raise CheckError("the current branch is %r, not %s" % (branch, BRANCH))
+
+
 def open_main(argv: List[str], cwd: str) -> int:
     flags = {"--owner-agreed": False, "--dry-run": False}
     target, _m = _parse(argv, OPEN_USAGE, flags, True, False)
@@ -217,6 +225,7 @@ def open_main(argv: List[str], cwd: str) -> int:
     for p in [s["path"] for s in sources] + ([build["path"]] if build else []) + [changelog]:
         if p not in paths:
             paths.append(p)
+    _require_main(root)
     _require_clean(root, paths)
     texts = {p: _read(root, p) for p in paths}
     current = _current_version(sources, texts)
@@ -295,9 +304,7 @@ def release_main(argv: List[str], cwd: str) -> int:
     texts = {p: _read(root, p) for p in paths}
     version = _current_version(sources, texts)
     _guard_major(version, flags["--owner-agreed"])
-    branch = _out(["rev-parse", "--abbrev-ref", "HEAD"], root)
-    if branch != BRANCH:
-        raise CheckError("the current branch is %r, not %s" % (branch, BRANCH))
+    _require_main(root)
     status = _out(["status", "--porcelain"], root)
     if status:
         raise CheckError("the working tree is not clean; commit or discard first:\n" + status)
