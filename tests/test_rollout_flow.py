@@ -290,6 +290,16 @@ class TestSeveralGates(FlowBase):
         self.assertBlocks(proc)
         self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .* is not tracked; held: judarn \(gate: why hold\)$")
 
+    def test_a_skipped_repository_still_names_the_held_pins(self):
+        a = self.both("alpha", verify=VERIFY_OK)
+        head = self.head(a)
+        write(os.path.join(a, "notes.txt"), "mine\n")
+        proc = self.roll(None, "--apply", list_path=self.gates("go", "hold"), pins={"commit-checks": "v1.1.0", "judarn": "v1.1.0"},
+                         env={"JUDARN_PATH": self.pkg})
+        self.assertBlocks(proc)
+        self.assertIn("SKIPPED        alpha: has uncommitted changes; held: judarn (gate: why hold)", proc.stdout)
+        self.assertEqual(self.head(a), head)
+
     def test_a_gate_runs_once_for_its_own_pin(self):
         self.both("alpha")
         count = os.path.join(self.tmp, "gate-count")

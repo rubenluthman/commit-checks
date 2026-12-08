@@ -335,20 +335,21 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
             if any(x[2].status == "range" for x in planned):
                 return Result(name, "range", "version range in a library, nothing to move", notes)
             return Result(name, "current", ", ".join("%s %s" % (t.name, pin.current) for t, _g, pin in planned), notes)
-        if _git(root, "status", "--porcelain").stdout.strip():
-            return Result(name, "skipped", "has uncommitted changes", notes)
-        branch, default = current_branch(root), default_branch(root)
-        if default is None:
-            return Result(name, "skipped", "cannot tell the default branch", notes)
-        if branch != default:
-            return Result(name, "skipped", "on %s, not the default branch %s" % (branch or "a detached HEAD", default), notes)
-        collab = _is_collaborative(root)
-        if collab and _git(root, "show-ref", "--verify", "-q", "refs/heads/" + PR_BRANCH, ok=(0, 1)).returncode == 0:
-            return Result(name, "skipped", "branch %s already exists" % PR_BRANCH, notes)
         held_pins = [x for x in updates if x[0].name in held]
         updates = [x for x in updates if x[0].name not in held]
         if not updates:
             return Result(name, "held", "; ".join(sorted({held[t.name] for t, _g, _p in held_pins})), notes)
+        if _git(root, "status", "--porcelain").stdout.strip():
+            return _with_held(Result(name, "skipped", "has uncommitted changes", notes), held_pins, held)
+        branch, default = current_branch(root), default_branch(root)
+        if default is None:
+            return _with_held(Result(name, "skipped", "cannot tell the default branch", notes), held_pins, held)
+        if branch != default:
+            return _with_held(Result(name, "skipped", "on %s, not the default branch %s" % (branch or "a detached HEAD", default), notes),
+                              held_pins, held)
+        collab = _is_collaborative(root)
+        if collab and _git(root, "show-ref", "--verify", "-q", "refs/heads/" + PR_BRANCH, ok=(0, 1)).returncode == 0:
+            return _with_held(Result(name, "skipped", "branch %s already exists" % PR_BRANCH, notes), held_pins, held)
         stuck = [pin.detail for _t, _g, pin in updates if pin.status == "blocked"]
         if stuck:
             return _with_held(Result(name, "blocked", "; ".join(stuck), notes), held_pins, held)

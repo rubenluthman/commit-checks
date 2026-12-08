@@ -51,6 +51,14 @@ class OpenReleaseBase(Base):
         with open(r.path(rel)) as fh:
             return fh.read()
 
+    def failing_hook(self, r):
+        hooks = tempfile.mkdtemp(prefix="cc-hooks-")
+        self.addCleanup(shutil.rmtree, hooks, True)
+        with open(os.path.join(hooks, "pre-commit"), "w") as fh:
+            fh.write("#!/bin/sh\necho refused >&2\nexit 1\n")
+        os.chmod(os.path.join(hooks, "pre-commit"), 0o755)
+        r.git("config", "core.hooksPath", hooks)
+
     def remote_tag(self, name):
         proc = subprocess.run(["git", "ls-remote", self.origin, "refs/tags/%s^{}" % name], capture_output=True, text=True)
         return proc.stdout.split()[0] if proc.stdout.strip() else ""
@@ -123,6 +131,41 @@ class OpenTests(OpenReleaseBase):
         r = self.npm_repo()
         self.assertPasses(r.run("open"))
         self.assertErrors(r.run("open"), "already opens")
+
+    def test_refuses_a_bare_heading_for_the_current_version(self):
+        r = self.npm_repo(changelog="# Changelog\n\n## [0.2.3]\n\n- work\n\n## [0.2.2] - 2026-01-01\n")
+        self.assertErrors(r.run("open"), "has no date")
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+
+    def test_failed_commit_puts_the_files_back(self):
+        r = self.npm_repo()
+        self.failing_hook(r)
+        self.assertErrors(r.run("open"))
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(json.loads(self.read(r, "package.json"))["version"], "0.2.3")
+        self.assertIn("## [Unreleased]", self.read(r, "CHANGELOG.md"))
+
+    def test_any_json_indentation(self):
+        for indent in ("\t", 4):
+            with self.subTest(indent=indent):
+                r = self.setup_repo({"source": {"type": "package-json", "path": "package.json"}},
+                                    {"package.json": json.dumps({"name": "x", "version": "0.2.3", "dependencies": {"y": "1.0.0"}},
+                                                                indent=indent) + "\n"})
+                self.assertPasses(r.run("open"))
+                text = self.read(r, "package.json")
+                self.assertEqual(json.loads(text)["version"], "0.2.4")
+                self.assertIn(("\t" if indent == "\t" else "    ") + '"version": "0.2.4"', text)
+
+    def test_malformed_settings_are_errors(self):
+        cases = [True, {"source": {"type": "package-json", "path": "package.json"}, "also": None},
+                 {"source": {"type": "package-json", "path": "package.json"}, "build": {"type": "xcode-build"}},
+                 {"source": {"type": "regex", "path": "package.json", "pattern": "("}},
+                 {"source": {"type": "package-json", "path": "package.json"}, "changelog": 3}]
+        for release in cases:
+            with self.subTest(release=release):
+                r = self.setup_repo(release, {"package.json": self.pkg()})
+                self.assertErrors(r.run("open"))
+                self.assertErrors(r.run("release"))
 
     def test_dirty_version_file_is_refused_but_other_edits_are_not_committed(self):
         r = self.npm_repo()
@@ -221,9 +264,32 @@ class ReleaseTests(OpenReleaseBase):
         self.assertEqual(r.git("status", "--porcelain").stdout, "")
         self.assertEqual(r.git("tag", "-l").stdout, "")
 
-    def test_verify_sees_the_dated_heading_in_the_index(self):
-        r = self.opened(verify='git show :CHANGELOG.md | grep -q "^## \\[0.2.4\\] - %s$"' % TODAY)
+    def test_verify_runs_on_the_clean_tree(self):
+        # A changed changelog alone would let a verify script take its docs-only shortcut and skip the tests.
+        r = self.opened(verify='test -z "$(git status --porcelain)"')
         self.assertPasses(r.run("release"))
+
+    def test_verify_that_edits_a_tracked_file_stops_the_release(self):
+        r = self.opened(verify="echo x >> package.json")
+        self.assertErrors(r.run("release"), "changed tracked files")
+        self.assertIn("## [0.2.4] - Unreleased", self.read(r, "CHANGELOG.md"))
+        self.assertEqual(r.git("tag", "-l").stdout, "")
+
+    def test_a_verify_script_that_cannot_start_is_an_error(self):
+        r = self.opened()
+        r.write("scripts/verify_commit.sh", "#!/nonexistent/interpreter\n")
+        r.git("commit", "-q", "-m", "chore: break verify", "--", "scripts/verify_commit.sh")
+        r.git("push", "-q", "origin", "main")
+        self.assertErrors(r.run("release"), "cannot run")
+        self.assertIn("## [0.2.4] - Unreleased", self.read(r, "CHANGELOG.md"))
+
+    def test_failed_commit_puts_the_heading_back(self):
+        r = self.opened()
+        self.failing_hook(r)
+        self.assertErrors(r.run("release"))
+        self.assertIn("## [0.2.4] - Unreleased", self.read(r, "CHANGELOG.md"))
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(r.git("tag", "-l").stdout, "")
 
     def test_an_unopened_version_is_refused(self):
         r = self.npm_repo()

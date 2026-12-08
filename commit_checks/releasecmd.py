@@ -53,13 +53,28 @@ def _parse(argv: List[str], usage: str, flags: Dict[str, bool], takes_version: b
 
 def _config(root: str):
     conf = settings.load(root).data.get("release")
-    if not conf or not isinstance(conf.get("source"), dict) or not conf["source"].get("path"):
+    if not isinstance(conf, dict) or not isinstance(conf.get("source"), dict) or not conf["source"].get("path"):
         raise CheckError("this repository has no release.source in .commit-checks.json")
-    sources = [conf["source"]] + list(conf.get("also", []))
+    also = conf.get("also", [])
+    if not isinstance(also, list):
+        raise CheckError("release.also must be a list")
+    sources = [conf["source"]] + also
     for s in sources:
-        if not isinstance(s, dict) or not s.get("path"):
+        if not isinstance(s, dict) or not isinstance(s.get("path"), str) or not s["path"]:
             raise CheckError("every release.also entry needs a type and a path")
-    return conf, sources, conf.get("changelog", "CHANGELOG.md")
+    build = conf.get("build")
+    if build is not None and (not isinstance(build, dict) or not isinstance(build.get("path"), str) or not build["path"]):
+        raise CheckError("release.build needs a type and a path")
+    for s in sources + ([build] if build else []):
+        if s.get("type") == "regex":
+            try:
+                re.compile(s.get("pattern") or "")
+            except (re.error, TypeError) as exc:
+                raise CheckError("bad release pattern for %s: %s" % (s["path"], exc))
+    changelog = conf.get("changelog", "CHANGELOG.md")
+    if not isinstance(changelog, str) or not changelog:
+        raise CheckError("release.changelog must be a path")
+    return conf, sources, changelog
 
 
 def _tuple(version: str) -> Tuple[int, int, int]:
@@ -113,11 +128,21 @@ def _replace_spans(text: str, spans: List[Tuple[int, int]], value: str) -> str:
     return text
 
 
+def _set_top_version(text: str, new: str) -> str:
+    """`text` with the least-indented `"version": "..."` line set to `new`: the top level of a pretty-printed JSON
+    file, whatever its indentation. The caller reads the file back as JSON, so a wrong guess is refused, not written."""
+    found = list(re.finditer(r'(?m)^([ \t]*)("version"\s*:\s*")[^"]*(")', text))
+    if not found:
+        return text
+    m = min(found, key=lambda x: len(x.group(1).expandtabs(8)))
+    return text[:m.start(2)] + m.group(2) + new + m.group(3) + text[m.end(3):]
+
+
 def set_version(source: dict, text: str, new: str) -> str:
     """`text` with every version value the source reads set to `new`."""
     kind = source.get("type")
     if kind in ("package-json", "package-lock"):
-        out = re.sub(r'(?m)^(  "version"\s*:\s*")[^"]*(")', lambda m: m.group(1) + new + m.group(2), text, count=1)
+        out = _set_top_version(text, new)
         if kind == "package-lock":
             out = re.sub(r'("packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?"version"\s*:\s*")[^"]*(")',
                          lambda m: m.group(1) + new + m.group(2), out, count=1)
@@ -198,6 +223,9 @@ def open_main(argv: List[str], cwd: str) -> int:
     if target is None:
         a, b, c = _tuple(current)
         target = "%d.%d.%d" % (a, b, c + 1)
+    first = VERSIONED.search(texts[changelog])
+    if first and first.group(1) == current and first.group(2).strip() == "":
+        raise CheckError("the changelog already opens version %s (its heading has no date)" % current)
     if _tuple(target) <= _tuple(current):
         raise CheckError("version %s is not higher than the current %s" % (target, current))
     _guard_major(target, flags["--owner-agreed"])
@@ -221,8 +249,12 @@ def open_main(argv: List[str], cwd: str) -> int:
         return 0
     for p in changed:
         _write(root, p, new_texts[p])
-    gitutil.run(["add", "--"] + changed, root)
-    gitutil.run(["commit", "-q", "-m", subject, "--"] + changed, root, timeout=PUSH_TIMEOUT)
+    try:
+        gitutil.run(["add", "--"] + changed, root)
+        gitutil.run(["commit", "-q", "-m", subject, "--"] + changed, root, timeout=PUSH_TIMEOUT)
+    except (CheckError, OSError, subprocess.SubprocessError):
+        _undo(root, changed)  # the files were clean before: put them back as HEAD has them
+        raise
     sys_out("opened %s (from %s%s): %s" % (target, current, build_note, ", ".join(changed)))
     return 0
 
@@ -299,13 +331,23 @@ def release_main(argv: List[str], cwd: str) -> int:
     if flags["--dry-run"]:
         sys_out("would release %s: date the heading %s, verify, commit %r, tag %s, push %s and the tag" % (version, today, subject, tag, BRANCH))
         return 0
-    _write(root, changelog, dated)
-    gitutil.run(["add", "--", changelog], root)
-    verified = subprocess.run([verify], cwd=root).returncode == 0
+    # Verify the clean tree, before the heading is dated: with only the changelog changed, a script that skips its
+    # tests for docs-only changes would skip them here. The release commit's own hooks check the dated heading.
+    try:
+        verified = subprocess.run([verify], cwd=root).returncode == 0
+    except OSError as exc:
+        raise CheckError("cannot run %s: %s" % (VERIFY, exc))
     if not verified:
+        raise CheckError("%s failed; nothing was changed or committed" % VERIFY)
+    if _out(["status", "--porcelain", "--untracked-files=no"], root) or _out(["rev-parse", "HEAD"], root) != head:
+        raise CheckError("%s changed tracked files or HEAD; nothing was committed" % VERIFY)
+    _write(root, changelog, dated)
+    try:
+        gitutil.run(["add", "--", changelog], root)
+        gitutil.run(["commit", "-q", "-m", subject, "--", changelog], root, timeout=PUSH_TIMEOUT)
+    except (CheckError, OSError, subprocess.SubprocessError):
         _undo(root, [changelog])
-        raise CheckError("%s failed; the heading is back as it was and nothing was committed" % VERIFY)
-    gitutil.run(["commit", "-q", "-m", subject, "--", changelog], root, timeout=PUSH_TIMEOUT)
+        raise
     head_subject = _out(["log", "-1", "--format=%s", "HEAD"], root)
     gitutil.run(["tag", "-a", tag, "-m", head_subject, "HEAD"], root)
     _git_stream(["push", ORIGIN, BRANCH], root)
