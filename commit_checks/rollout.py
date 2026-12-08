@@ -293,11 +293,13 @@ def undeclared(root: str, others: List[PinType]) -> List[str]:
 
 
 def _with_held(result: Result, held_pins: List[Planned], held: Dict[str, str]) -> Result:
-    """A consumer whose other pins moved still needs attention for the ones that were held."""
-    if held_pins and result.status in ("updated", "would update"):
-        why = ", ".join("%s (%s)" % (t.name, held[t.name]) for t, _g, _p in held_pins)
-        return Result(result.name, "held", "%s; held: %s" % (result.detail, why), result.notes)
-    return result
+    """A consumer whose other pins moved still needs attention for the ones that were held. A result that already
+    needs attention keeps its status and names the held pins too."""
+    if not held_pins:
+        return result
+    why = ", ".join("%s (%s)" % (t.name, held[t.name]) for t, _g, _p in held_pins)
+    status = "held" if result.status in ("updated", "would update") else result.status
+    return Result(result.name, status, "%s; held: %s" % (result.detail, why), result.notes)
 
 
 def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Optional[Dict[str, str]],
@@ -881,6 +883,8 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
     try:  # a stop from here on leaves the commits and the record: the next run sees whether the push landed
         result = (_open_pull_request(name, root, updates, default, verb, notes, run) if collab
                   else _push(name, root, default, verb, notes, run))
+    except SendStopped as exc:  # the record stays: the next run checks the commits against origin
+        return Result(name, "blocked", str(exc), notes)
     except BaseException as exc:
         _stopped(exc, "the commits stay and the push is not confirmed; the next run checks them against origin")
         raise
@@ -888,14 +892,18 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
     return result
 
 
+class SendStopped(CheckError):
+    """`git push` or `gh pr create` ran past its limit and was stopped. It may have landed, so the run record stays."""
+
+
 def _send(name: str, root: str, argv: List[str], env: Optional[dict], run: Run, done: str, what: str) -> Tuple[int, str]:
-    """Run `git push` or `gh pr create`, with its output appended to the consumer's log. One past its limit raises, so
-    the run record stays: it may have landed. `done` is what had succeeded before it, `what` its short name."""
+    """Run `git push` or `gh pr create`, with its output appended to the consumer's log. One past its limit raises
+    SendStopped. `done` is what had succeeded before it, `what` its short name."""
     log = run.log_path(name)
     code, output, late, waited = _watched(argv, root, log, run.push_timeout, run.wait_stale, env)
     run.add_waited(name, waited)
     if late:
-        raise CheckError("%s, but %s %s and was stopped; the next run checks the commits against origin; log: %s"
+        raise SendStopped("%s, but %s %s and was stopped; the next run checks the commits against origin; log: %s"
                          % (done, what, _past_limit_text(run.push_timeout, waited), log))
     return code, output
 

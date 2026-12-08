@@ -2,6 +2,8 @@
 
 ## [0.7.12] - Unreleased
 
+- `roll-out` keeps a repository's notes in its result line when `git push` or `gh pr create` is stopped at its limit. A consumer whose other pins fail to move (failed checks, a refused commit, a failed or stopped push) still names the pins its gate held.
+
 ## [0.7.11] - 2026-12-07
 
 - `roll-out` runs `git push`, `gh pr create` and each gate like its other commands: nothing they start outlives it, even when it is killed, and waits for the `heavy-run` lock do not count toward their limits. A failed gate now says the last line it wrote to stderr.

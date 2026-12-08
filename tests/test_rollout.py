@@ -957,6 +957,7 @@ class TestPushStop(RollOutBase):
         self.assertBlocks(proc)
         self.assertIn("BLOCKED        alpha: %s ran past its 5 s limit and was stopped; the next run checks the commits "
                       "against origin; log: " % text, proc.stdout)
+        self.assertIn("\n    no scripts/verify_commit.sh; only the commit hooks checked this\n", proc.stdout)  # notes kept
         self.assertNotIn("timed out after", proc.stdout)
         self.assertTrue(os.path.isfile(os.path.join(root, ".git", rollout.RECORD)))
         path = os.path.join(root, ".git", "bg-pid")
@@ -979,6 +980,16 @@ class TestPushStop(RollOutBase):
         env = dict(self.LIMIT, PATH=stub + os.pathsep + os.environ.get("PATH", ""))
         proc = self.roll("v1.1.0", "--apply", "--push", env=env)
         self.assertStoppedAndRecorded(root, proc, "branch pushed, but gh pr create")
+
+    def test_a_push_past_its_limit_names_the_held_pins(self):
+        root = self.make_consumer("alpha", vale="v0.3.4")
+        self.pre_push(root, HOOK_BG_HANG)
+        body = "import json; print(json.dumps({'alpha': {'decision': 'hold', 'reason': 'not yet'}}))"
+        lst = self.write_list({"gates": {"house-style": [sys.executable, "-c", body]}})
+        proc = self.roll(None, "--apply", "--push", list_path=lst, pins={"commit-checks": "v1.1.0", "house-style": "v0.3.6"},
+                         env=self.LIMIT)
+        self.assertStoppedAndRecorded(root, proc, "committed, but git push")
+        self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .*; held: house-style \(gate: not yet\)")
 
     def test_a_push_that_waits_past_its_limit_is_updated(self):
         root = self.make_consumer("alpha")
