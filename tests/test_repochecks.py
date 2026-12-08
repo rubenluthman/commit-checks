@@ -1,6 +1,11 @@
 import os
+import shutil
+import subprocess
+import tempfile
 
-from support import Base, PKG
+from commit_checks import checks
+from commit_checks.repochecks import has_main_shape, wrap_verify_script
+from support import Base, PKG, env_for
 
 HOOKS = ("pre-commit", "commit-msg", "pre-push")
 MARKER = "# --- repository checks ---"
@@ -271,3 +276,104 @@ class HookDriftTests(Base):
         r = self.repo()  # settings say "self": true
         self._install(r, lambda h, t: "#!/bin/sh\n# commit-checks\n")
         self.assertPasses(self.run_local(r))
+
+
+UNWRAPPED = "#!/usr/bin/env bash\n# What this does.\nset -euo pipefail\necho ok\n"
+WRAPPED = '#!/usr/bin/env bash\n# What this does.\nmain() {\nset -euo pipefail\necho ok\n}\nmain "$@"; exit\n'
+HEREDOC = ("#!/bin/sh\n\n# header\n\ncat <<'END'\n  indented\n\ttabbed\n# not a comment\n}\nmain \"$@\"\n\nEND\n"
+           "cat <<-END\n\tkept\n\tEND\nexit 3\n")
+
+
+class VerifyScriptTests(Base):
+    CHECK = "verify-script"
+    SCRIPT = "scripts/verify_commit.sh"
+
+    def _repo(self, text, **kw):
+        r = self.repo(**kw)
+        r.stage(self.SCRIPT, text)
+        return r
+
+    def test_an_unwrapped_script_fails(self):
+        r = self._repo(UNWRAPPED)
+        self.assertBlocks(r.run("verify"), 'end the script with `main "$@"; exit`')
+        self.assertBlocks(r.run("pre-commit"), "verify-script")
+
+    def test_a_bare_call_at_the_end_fails(self):
+        r = self._repo(WRAPPED.replace('main "$@"; exit', 'main "$@"'))
+        self.assertBlocks(r.run("verify"), "verify-script")
+
+    def test_other_wrong_shapes_fail(self):
+        for text in (WRAPPED + "echo after\n", WRAPPED.replace("main() {", "echo before\nmain() {"),
+                     WRAPPED.replace("\n}\n", "\n"), "#!/bin/sh\n# only comments\n"):
+            with self.subTest(text=text):
+                self.assertBlocks(self._repo(text).run("verify"), "verify-script")
+
+    def test_the_staged_script_is_what_counts(self):
+        r = self._repo(UNWRAPPED)
+        r.write(self.SCRIPT, WRAPPED)
+        self.assertBlocks(r.run("pre-commit"), "verify-script")
+
+    def test_a_wrapped_script_passes(self):
+        for text in (WRAPPED, WRAPPED.replace("; exit", "; exit $?"), WRAPPED + "\n# a note after\n"):
+            with self.subTest(text=text):
+                self.assertPasses(self._repo(text).run("verify"))
+
+    def test_no_script_passes(self):
+        r = self.repo()
+        r.stage("README.md", "x\n")
+        self.assertPasses(r.run("verify"))
+
+    def test_an_untracked_script_passes(self):
+        r = self.repo()
+        r.write(self.SCRIPT, UNWRAPPED)
+        self.assertPasses(r.run("verify"))
+
+    def test_an_allowed_finding_passes(self):
+        allow = [{"rule": "verify-script", "path": self.SCRIPT, "reason": "generated elsewhere"}]
+        self.assertPasses(self._repo(UNWRAPPED, settings_extra={"allow": allow}).run("verify"))
+
+    def test_ci_runs_it_too(self):
+        self.assertIn("verify-script", checks.MODES["ci"])
+
+
+class WrapVerifyScriptTests(Base):
+    CHECK = ""
+
+    def run_in(self, shell, text):
+        folder = tempfile.mkdtemp(prefix="cc-wrap-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "s.sh")
+        with open(path, "w") as fh:
+            fh.write(text)
+        proc = subprocess.run([shell, path], cwd=folder, capture_output=True, text=True, env=env_for(), timeout=60)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def test_the_header_stays_and_the_lines_are_not_touched(self):
+        self.assertEqual(wrap_verify_script(UNWRAPPED), WRAPPED)
+        wrapped = wrap_verify_script(HEREDOC)
+        head, body = HEREDOC[:HEREDOC.index("cat <<'END'")], HEREDOC[HEREDOC.index("cat <<'END'"):]
+        self.assertEqual(wrapped, head + "main() {\n" + body + '}\nmain "$@"; exit\n')
+        self.assertTrue(has_main_shape(wrapped))
+        for shell in ("/bin/sh", "/bin/bash"):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.run_in(shell, wrapped), self.run_in(shell, HEREDOC))
+
+    def test_a_missing_final_newline_is_added(self):
+        self.assertEqual(wrap_verify_script(UNWRAPPED.rstrip("\n")), WRAPPED)
+
+    def test_a_wrapped_script_comes_back_unchanged(self):
+        self.assertEqual(wrap_verify_script(WRAPPED), WRAPPED)
+
+    def test_a_script_with_no_command_comes_back_unchanged(self):
+        self.assertEqual(wrap_verify_script("#!/bin/sh\n# nothing\n"), "#!/bin/sh\n# nothing\n")
+
+    def test_only_the_wrapped_script_survives_an_edit_in_place(self):
+        # `cp` writes into the script's own file, as an editor that saves in place does during a long run. It is a
+        # program of its own on purpose: a shell goes back to the file for the next line after one, not after a builtin.
+        text = "#!/bin/sh\nyes ')' | head -n 400 > junk\ncp junk \"$0\"\necho end\n(exit 3)\n"
+        for shell in ("/bin/sh", "/bin/bash"):
+            with self.subTest(shell=shell):
+                self.assertNotEqual(self.run_in(shell, text)[:2], (3, "end\n"))
+                self.assertEqual(self.run_in(shell, wrap_verify_script(text))[:2], (3, "end\n"))
+                bare = wrap_verify_script(text).replace('main "$@"; exit', 'main "$@"')  # the shell reads on after main
+                self.assertNotEqual(self.run_in(shell, bare)[:2], (3, "end\n"))

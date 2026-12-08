@@ -1,5 +1,5 @@
 """Checks that repositories used to copy into their own verify scripts: rule globs, Swift file names,
-staged binary media, em dashes in file types Vale does not read, and hook drift.
+staged binary media, em dashes in file types Vale does not read, the shape of the verify script, and hook drift.
 """
 from __future__ import annotations
 
@@ -170,6 +170,53 @@ def check_dashes_plain(ctx) -> List[Finding]:
                        ctx.root, ok=(0, 1))
     out = [Finding("dashes-plain", p, 0, "em dash found (use a spaced en dash)", "dashes-plain") for p in gitutil.split_z(proc.stdout)]
     return [f for f in out if not ctx.allowed(f)]
+
+
+# ---------------------------------------------------------------- the verify script's shape
+
+# A shell reads a script as it runs it. With the body in a function, and `exit` on the line that calls it, the shell
+# has read everything it will ever read before the first command runs, so an edit during a long run cannot break it.
+VERIFY_SCRIPT = "scripts/verify_commit.sh"
+WRAP_OPEN = "main() {"
+WRAP_CLOSE = "}"
+WRAP_CALL = 'main "$@"; exit'
+WRAP_CALLS = (WRAP_CALL, WRAP_CALL + " $?")
+
+
+def _is_code(line: str) -> bool:
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith("#")
+
+
+def has_main_shape(text: str) -> bool:
+    """Reads the shape of the lines, not the shell's parse: comments, blank lines and the shebang are ignored."""
+    code = [line for line in text.split("\n") if _is_code(line)]
+    return len(code) >= 3 and code[0] == WRAP_OPEN and code[-2] == WRAP_CLOSE and code[-1] in WRAP_CALLS
+
+
+def wrap_verify_script(text: str) -> str:
+    """The same script with its body in `main()`. The shebang and the comments under it stay first; every other line
+    is kept as it is, not indented, so here-documents do not change. A script that has the shape, or holds no
+    command, comes back unchanged."""
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines) and not _is_code(lines[start]):
+        start += 1
+    if has_main_shape(text) or start == len(lines):
+        return text
+    head = "".join(line + "\n" for line in lines[:start])
+    body = "\n".join(lines[start:])
+    if not body.endswith("\n"):
+        body += "\n"
+    return "%s%s\n%s%s\n%s\n" % (head, WRAP_OPEN, body, WRAP_CLOSE, WRAP_CALL)
+
+
+def check_verify_script(ctx) -> List[Finding]:
+    if VERIFY_SCRIPT not in gitutil.index_paths(ctx.root) or has_main_shape(read_index(ctx.root, VERIFY_SCRIPT)):
+        return []
+    f = Finding("verify-script", VERIFY_SCRIPT, 0, "the body is not run from a function: put it between a `%s` line and a `%s` "
+                "line and end the script with `%s`" % (WRAP_OPEN, WRAP_CLOSE, WRAP_CALL), "verify-script")
+    return [] if ctx.allowed(f) else [f]
 
 
 # ---------------------------------------------------------------- hook drift

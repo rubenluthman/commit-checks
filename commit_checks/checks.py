@@ -291,6 +291,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "swift-filenames": lambda ctx: repochecks.check_swift_filenames(ctx),
     "binary-media": lambda ctx: repochecks.check_binary_media(ctx),
     "dashes-plain": lambda ctx: repochecks.check_dashes_plain(ctx),
+    "verify-script": lambda ctx: repochecks.check_verify_script(ctx),
     "npm-installed": lambda ctx: npmchecks.check_npm_installed(ctx),
     "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings)],
     "history": lambda ctx: history.scan_history(ctx),
@@ -301,15 +302,15 @@ MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],
     "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "versions",
-                  "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain", "npm-installed"],
+                  "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain", "verify-script", "npm-installed"],
     "commit-msg": TEXT + ["conventional-commits"],
     "pre-push": TEXT + ["author-emails", "conventional-commits"],
     "verify": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "hooks-installed", "loader-current", "links",
                       "adr-format", "adr-cites", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
-                      "binary-media", "dashes-plain", "npm-installed"],
+                      "binary-media", "dashes-plain", "verify-script", "npm-installed"],
     "ci": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "loader-current", "visibility", "links",
                   "adr-format", "adr-cites", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
-                  "dashes-plain", "npm-installed"],
+                  "dashes-plain", "verify-script", "npm-installed"],
 }
 
 

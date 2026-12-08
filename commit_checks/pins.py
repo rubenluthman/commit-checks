@@ -10,13 +10,17 @@ To add a pin type, subclass `PinType`, set `name`, and register an instance in `
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
+import stat
+import tempfile
 from typing import Dict, List, Optional
 
 from . import gitutil
 from .errors import CheckError
+from .repochecks import VERIFY_SCRIPT, wrap_verify_script
 
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -36,6 +40,11 @@ class Target:
 
     def read(self, path: str) -> bytes:
         return gitutil.run(["show", "%s:%s" % (self.commit, path)], self.repo).stdout
+
+    def has_check(self, name: str) -> bool:
+        """Whether this release registers the check `name`. An older release does not, so nothing is prepared for it."""
+        proc = gitutil.run(["grep", "-q", "-F", '"%s":' % name, self.commit, "--", "commit_checks/checks.py"], self.repo, ok=(0, 1))
+        return proc.returncode == 0
 
     def changed(self, old_commit: str, paths: List[str]) -> Optional[List[str]]:
         """Files under `paths` that differ between an older release and this one; None when the older one is unknown."""
@@ -57,10 +66,15 @@ class Pin:
         self.files: Dict[str, bytes] = files or {}
         self.notes: List[str] = notes or []
         self.detail = ""  # why a "blocked" pin cannot be applied
+        self.body = ""  # text under the commit's subject
 
     def write(self, root: str) -> None:
         for rel, data in sorted(self.files.items()):
-            with open(os.path.join(root, rel), "wb") as fh:
+            path = os.path.join(root, rel)
+            if rel == VERIFY_SCRIPT:
+                _replace_file(path, data)  # a run of the script that is going on keeps reading the old file
+                continue
+            with open(path, "wb") as fh:
                 fh.write(data)
 
     def install_command(self) -> Optional[List[str]]:
@@ -140,6 +154,36 @@ class PinType:
 
     def inspect(self, root: str, target: Target, entry: Optional[dict] = None) -> Pin:
         raise NotImplementedError
+
+
+def _replace_file(path: str, data: bytes) -> None:
+    """Put a new file with the same permissions in place of the old one, never writing into the old one."""
+    handle, tmp = tempfile.mkstemp(prefix=".commit-checks-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(handle, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _wrapped_script(root: str, settings: dict) -> Optional[bytes]:
+    """The consumer's verify script with its body in `main()`, or None when there is nothing to change: no tracked
+    script, a link, the shape already, or an `allow` entry for the `verify-script` check."""
+    path = os.path.join(root, VERIFY_SCRIPT)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    if gitutil.run(["ls-files", "--error-unmatch", "--", VERIFY_SCRIPT], root, ok=(0, 1)).returncode != 0:
+        return None
+    for allowed in settings.get("allow", []):
+        if allowed.get("rule") == "verify-script" and fnmatch.fnmatchcase(VERIFY_SCRIPT, allowed.get("path", "")):
+            return None
+    with open(path, "rb") as fh:
+        old = fh.read()
+    new = wrap_verify_script(old.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+    return None if new == old else new
 
 
 def _read_json(path: str):
@@ -267,7 +311,15 @@ class CommitChecksPin(PinType):
             notes.append("old release %s is not in the package clone; could not compare templates" % old_tag)
         elif changed:
             notes.append("templates changed since %s; copy by hand: %s" % (old_tag, ", ".join(changed)))
-        return Pin("update" if files else "current", old_tag, files, notes)
+        script = _wrapped_script(root, data) if target.has_check("verify-script") else None
+        if script is not None:
+            files[VERIFY_SCRIPT] = script
+            notes.append("wrapped %s in main()" % VERIFY_SCRIPT)
+        pin = Pin("update" if files else "current", old_tag, files, notes)
+        if script is not None:
+            pin.body = ("%s now runs its body from main(), so an edit to the file during a run\n"
+                        "cannot break that run." % VERIFY_SCRIPT)
+        return pin
 
 
 HOUSE_LINE = re.compile(

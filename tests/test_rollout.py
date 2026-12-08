@@ -1233,3 +1233,120 @@ class TestUnlisted(RollOutBase):
         self.make_consumer("beta", vale="v0.3.4", checks=False)
         lst = self.write_list({"scanRoot": "apps"}, consumers=[self.consumers[0]])
         self.assertPasses(self.roll("v1.1.0", list_path=lst))
+
+
+class TestRollOutWrapsTheVerifyScript(RollOutBase):
+    CHECK = ""
+    WRAPPED = VERIFY_OK.replace("#!/bin/sh\n", "#!/bin/sh\nmain() {\n") + '}\nmain "$@"; exit\n'
+    NOTE = "wrapped scripts/verify_commit.sh in main()"
+
+    def setUp(self):
+        super().setUp()
+        # v1.2.0 has the verify-script check and the same loader as v1.1.0.
+        write(os.path.join(self.pkg, "commit_checks/checks.py"), 'CHECKS = {\n    "verify-script": None,\n}\n')
+        git(self.pkg, "add", "-A")
+        git(self.pkg, "commit", "-q", "-m", "release three")
+        git(self.pkg, "tag", "-a", "v1.2.0", "-m", "v1.2.0")
+        git(self.pkg, "push", "-q", "origin", "main", "--tags")
+
+    def consumer(self, verify=VERIFY_OK, **kw):
+        return self.make_consumer("alpha", tag="v1.1.0", loader=LOADER_V2, verify=verify, **kw)
+
+    def script(self, root):
+        return read(os.path.join(root, "scripts/verify_commit.sh"))
+
+    def changed(self, root):
+        return sorted(git(root, "show", "--name-only", "--format=", "HEAD").splitlines())
+
+    def runs(self, root):
+        path = os.path.join(root, ".git/verify-runs")
+        return len(read(path).split()) if os.path.exists(path) else 0
+
+    def test_a_pin_move_wraps_the_script_and_runs_it(self):
+        root = self.consumer()
+        path = os.path.join(root, "scripts/verify_commit.sh")
+        with open(path) as old:  # held open, as by a shell that is running the script
+            proc = self.roll("v1.2.0", "--apply")
+            self.assertEqual(old.read(), VERIFY_OK)  # the old file was replaced, not written into
+        self.assertPasses(proc)
+        self.assertIn(self.NOTE, proc.stdout)
+        self.assertEqual(self.script(root), self.WRAPPED)
+        self.assertTrue(os.stat(path).st_mode & stat.S_IXUSR)
+        self.assertEqual(self.runs(root), 1)
+        self.assertEqual(self.changed(root), [".commit-checks.json", "scripts/verify_commit.sh"])
+        self.assertEqual(git(root, "log", "-1", "--format=%s"), "ci: load the shared commit checks at v1.2.0")
+        self.assertIn("runs its body from main()", git(root, "log", "-1", "--format=%b"))
+        self.assertEqual(git(root, "status", "--porcelain"), "")
+
+    def test_a_wrapped_script_is_left_alone_and_not_run(self):
+        root = self.consumer(verify=self.WRAPPED)
+        proc = self.roll("v1.2.0", "--apply")
+        self.assertPasses(proc)
+        self.assertNotIn(self.NOTE, proc.stdout)
+        self.assertEqual(self.runs(root), 0)
+        self.assertEqual(self.changed(root), [".commit-checks.json"])
+        self.assertEqual(git(root, "log", "-1", "--format=%b"), "")
+
+    def test_a_release_without_the_check_leaves_the_script(self):
+        root = self.make_consumer("alpha", verify=VERIFY_OK)
+        proc = self.roll("v1.0.1", "--apply")
+        self.assertPasses(proc)
+        self.assertEqual(self.script(root), VERIFY_OK)
+        self.assertEqual(self.changed(root), [".commit-checks.json"])
+
+    def test_an_allow_entry_leaves_the_script(self):
+        root = self.consumer()
+        data = self.settings(root)
+        data["allow"] = [{"rule": "verify-script", "path": "scripts/verify_commit.sh", "reason": "x"}]
+        write(os.path.join(root, ".commit-checks.json"), json.dumps(data, indent=2) + "\n")
+        git(root, "commit", "-q", "-a", "-m", "chore: allow")
+        self.assertPasses(self.roll("v1.2.0", "--apply"))
+        self.assertEqual(self.script(root), VERIFY_OK)
+
+    def test_a_dry_run_names_the_script_and_edits_nothing(self):
+        root = self.consumer()
+        head = self.head(root)
+        proc = self.roll("v1.2.0")
+        self.assertPasses(proc)
+        self.assertIn("(.commit-checks.json, scripts/verify_commit.sh)", proc.stdout)
+        self.assertIn(self.NOTE, proc.stdout)
+        self.assertUntouched(root, head)
+
+    def test_a_script_that_fails_once_wrapped_is_restored(self):
+        root = self.consumer(verify=VERIFY_FAIL)
+        head = self.head(root)
+        proc = self.roll("v1.2.0", "--apply")
+        self.assertBlocks(proc)
+        self.assertIn("CHECKS FAIL", proc.stdout)
+        self.assertUntouched(root, head)
+        self.assertEqual(self.script(root), VERIFY_FAIL)
+
+    def test_the_wrapping_pin_commits_before_a_pin_that_sorts_first(self):
+        evals = os.path.join(self.tmp, "evals")
+        remote = os.path.join(self.tmp, "evals-remote.git")
+        os.makedirs(evals)
+        git(evals, "init", "-q", "-b", "main")
+        git(evals, "config", "user.email", "1+t@users.noreply.github.com")
+        git(evals, "config", "user.name", "T")
+        for tag in ("v0.1.0", "v0.2.0"):
+            write(os.path.join(evals, "n.txt"), tag + "\n")
+            git(evals, "add", "-A")
+            git(evals, "commit", "-q", "-m", tag)
+            git(evals, "tag", "-a", tag, "-m", tag)
+        git(self.tmp, "init", "-q", "--bare", remote)
+        git(evals, "remote", "add", "origin", remote)
+        git(evals, "push", "-q", "origin", "main", "--tags")
+        root = self.consumer()
+        pin = 'EVALS_TAG="v0.1.0"\nEVALS_COMMIT="%s"\n' % git(evals, "rev-parse", "v0.1.0^{commit}")
+        write(os.path.join(root, "scripts/eval.sh"), pin)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: evals")
+        # Like the new release's pre-commit: no commit while the staged script has the old shape.
+        write(os.path.join(root, ".git/hooks/pre-commit"),
+              "#!/bin/sh\ngit show :scripts/verify_commit.sh | grep -q '^main() {$'\n", 0o755)
+        self.consumers[0].update(packages=["ai-output-evals", "commit-checks"], files={"ai-output-evals": "scripts/eval.sh"})
+        proc = self.roll("", "--apply", pins={"ai-output-evals": "v0.2.0", "commit-checks": "v1.2.0"},
+                         env={"AI_OUTPUT_EVALS_PATH": evals})
+        self.assertPasses(proc)
+        self.assertEqual(git(root, "log", "-2", "--format=%s").splitlines(),
+                         ["build: pin ai-output-evals at v0.2.0", "ci: load the shared commit checks at v1.2.0"])

@@ -784,11 +784,11 @@ def _stopped(exc: BaseException, detail: str) -> None:
 
 def _verification_plan(entry: dict, updates: List[Planned], paths: List[str]) -> Tuple[bool, List[Tuple[str, List[str]]]]:
     """(run the full script, `checks` commands to run instead). A move of only check tools needs `commit-checks verify`
-    alone. Any other pin needs the full script, unless every such pin has a `checks` entry; a changed loader always
-    needs the full script."""
+    alone. Any other pin needs the full script, unless every such pin has a `checks` entry; a changed loader or verify
+    script always needs the full script."""
     checks = entry.get("checks", {})
     others = [t.name for t, _g, _p in updates if t.name not in CHEAP_PINS]
-    if LOADER_FILE in paths or any(n not in checks for n in others):
+    if LOADER_FILE in paths or VERIFY_SCRIPT in paths or any(n not in checks for n in others):
         return True, []
     return False, [(n, checks[n]) for n in others]
 
@@ -835,10 +835,12 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
         phase = "commit"
         if failure is None:
             _git(root, "reset", "-q", "HEAD", "--", *paths)
-            for ptype, target, pin in updates:
-                subject = ptype.subject(target.tag)
+            # A pin that wraps the verify script commits first: the hooks already run the new release, which refuses the
+            # old shape in any commit made before the wrapped script is in.
+            for ptype, target, pin in sorted(updates, key=lambda u: VERIFY_SCRIPT not in u[2].files):
+                message = ["-m", ptype.subject(target.tag)] + (["-m", pin.body] if pin.body else [])
                 _git(root, "add", "--", *sorted(pin.files))
-                code, output, late, waited = _watched(["git", "commit", "-q", "-m", subject], root, run.log_path(name),
+                code, output, late, waited = _watched(["git", "commit", "-q"] + message, root, run.log_path(name),
                                                       run.verify_timeout, run.wait_stale, gitutil.clean_env())
                 run.add_waited(name, waited)
                 if late:

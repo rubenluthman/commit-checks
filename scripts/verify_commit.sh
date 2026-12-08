@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Full verification: the test suite, the canary run, and this repository's own checks.
 # The suite starts about 1,000 child processes and builds 6,000-file repositories; run one heavy job at a time.
+main() {
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -22,3 +23,5 @@ echo "3. This repository's own checks (hooks, secrets, paths, emails, names)..."
 PYTHONPATH=. python3 -B -m commit_checks verify || fail "commit-checks failed"
 
 echo "Verification passed."
+}
+main "$@"; exit
