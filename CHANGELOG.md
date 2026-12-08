@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.14] - Unreleased
+## [0.7.14] - 2026-12-08
 
 - `release` runs `scripts/verify_commit.sh` on the clean tree before it dates the heading, so a verify script that skips its tests for docs-only changes still runs them. When the release or `open` commit fails, the files are put back as they were.
 - `open` keeps a `package.json` in any indentation, and refuses a changelog whose top heading for the current version has no date. Malformed `release` settings exit 2 with a message.
