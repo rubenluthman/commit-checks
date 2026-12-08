@@ -2,7 +2,6 @@
 
 ## Active
 
-- Make the `versions` check read the `release.also` sources too. Today `check_versions` (`commit_checks/release.py`) reads only `release.source`, so a lock file whose version disagrees is caught only by `open` and `release`, not on every commit.
 - Add a check that `scripts/verify_commit.sh` wraps its body in a function (`main() { ...; }` then `main "$@"`) so the shell parses the whole file before running it; an edit to the script during a long run otherwise breaks that run. Explain it in the README.
 
 ## Icebox

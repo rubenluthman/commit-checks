@@ -165,6 +165,43 @@ FONT = (r"(?s)<key>versionMajor</key>\s*<integer>(\d+)</integer>.*?"
         r"<key>versionMinor</key>\s*<integer>(\d+)</integer>")
 
 
+class AlsoSourceTests(Base):
+    CHECK = "versions"
+
+    def proj(self, lock_top="1.2.3", lock_root="1.2.3", also=None):
+        r = self.repo()
+        r.settings(release={"source": {"type": "package-json", "path": "package.json"},
+                            "also": [{"type": "package-lock", "path": "package-lock.json"}] if also is None else also})
+        r.stage("CHANGELOG.md", changelog())
+        r.stage("package.json", json.dumps({"version": "1.2.3"}))
+        r.stage("package-lock.json", json.dumps({"version": lock_top, "packages": {"": {"version": lock_root}}}))
+        return r
+
+    def test_a_staged_lock_file_at_another_version_fails(self):
+        r = self.proj("1.2.2", "1.2.2")
+        r.write("package-lock.json", json.dumps({"version": "1.2.3", "packages": {"": {"version": "1.2.3"}}}))  # unstaged: the index decides
+        self.assertBlocks(r.run("verify"), "package-lock.json")
+        self.assertBlocks(r.run("pre-commit"), "holds another version: 1.2.2, but package.json says 1.2.3")
+
+    def test_sources_that_agree_pass(self):
+        r = self.proj()
+        self.assertPasses(r.run("verify"))
+        self.assertPasses(r.run("pre-commit"))
+
+    def test_a_lock_file_with_two_versions_fails(self):
+        r = self.proj(lock_root="1.2.2")
+        self.assertBlocks(r.run("verify"), "holds more than one value: 1.2.2, 1.2.3, but package.json says 1.2.3")
+
+    def test_a_malformed_also_is_an_error(self):
+        r = self.proj(also={"type": "package-lock", "path": "package-lock.json"})
+        self.assertErrors(r.run("verify"), "release.also must be a list")
+        self.assertErrors(r.run("pre-commit"), "release.also must be a list")
+
+    def test_an_untracked_also_file_is_an_error(self):
+        r = self.proj(also=[{"type": "package-lock", "path": "other-lock.json"}])
+        self.assertErrors(r.run("verify"), "release.also file is not tracked")
+
+
 def font(major, minor):
     return ("<dict><key>versionMajor</key>\n<integer>%s</integer>\n"
             "<key>versionMinor</key>\n<integer>%s</integer></dict>\n" % (major, minor))

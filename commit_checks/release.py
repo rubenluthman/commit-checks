@@ -51,12 +51,35 @@ def versions_in_text(source, text: str) -> Set[str]:
     return found
 
 
-def _versions(ctx, source, text: Optional[str] = None) -> Set[str]:
-    path = source.get("path")
-    if not path:
-        raise CheckError("release.source needs a path")
+def check_pattern(source) -> None:
+    """Refuse a `regex` source (or build) whose pattern does not compile."""
+    if source.get("type") == "regex":
+        try:
+            re.compile(source.get("pattern") or "")
+        except (re.error, TypeError) as exc:
+            raise CheckError("bad release pattern for %s: %s" % (source["path"], exc))
+
+
+def version_sources(conf) -> List[dict]:
+    """`release.source` followed by the `release.also` sources, validated."""
+    if not isinstance(conf, dict) or not isinstance(conf.get("source"), dict) or not conf["source"].get("path"):
+        raise CheckError("this repository has no release.source in .commit-checks.json")
+    also = conf.get("also", [])
+    if not isinstance(also, list):
+        raise CheckError("release.also must be a list")
+    sources = [conf["source"]] + also
+    for s in sources:
+        if not isinstance(s, dict) or not isinstance(s.get("path"), str) or not s["path"]:
+            raise CheckError("every release.also entry needs a type and a path")
+    for s in sources:
+        check_pattern(s)
+    return sources
+
+
+def _versions(ctx, source, text: Optional[str] = None, key: str = "release.source") -> Set[str]:
+    path = source["path"]
     if path not in set(gitutil.index_paths(ctx.root)):
-        raise CheckError("release.source file is not tracked: " + path)
+        raise CheckError("%s file is not tracked: %s" % (key, path))
     if text is None:
         text = read_index(ctx.root, path)
     return versions_in_text(source, text)
@@ -133,15 +156,24 @@ def _changelog_top(ctx, path: str) -> Optional[str]:
 
 
 def check_versions(ctx) -> List[Finding]:
-    """The CHANGELOG's top release heading matches the version source, and no code changes sit under a released tag."""
+    """The CHANGELOG's top release heading and the `release.also` sources match the version source, and no code changes
+    sit under a released tag."""
     conf = ctx.settings.data.get("release")
     if not conf:
         return []
     out: List[Finding] = []
-    versions = _versions(ctx, conf.get("source", {}))
+    sources = version_sources(conf)
+    versions = _versions(ctx, sources[0])
     if len(versions) != 1:
         return [Finding("versions", conf["source"]["path"], 0, "the version source holds more than one value", "versions")]
     version = next(iter(versions))
+    for source in sources[1:]:
+        found = _versions(ctx, source, key="release.also")
+        if found == versions:
+            continue
+        what = "holds more than one value" if len(found) != 1 else "holds another version"
+        msg = "%s: %s, but %s says %s" % (what, ", ".join(sorted(found)), sources[0]["path"], version)
+        out.append(Finding("versions", source["path"], 0, msg, "versions"))
     changelog = conf.get("changelog", "CHANGELOG.md")
     top = _changelog_top(ctx, changelog)
     if top is None:
