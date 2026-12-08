@@ -3,6 +3,7 @@
 ## [0.7.16] - Unreleased
 
 - The `versions` check reads the `release.also` sources too, so a file such as a lock file whose version disagrees with `release.source` fails on every commit, not only in `open` and `release`.
+- An `allow` entry now silences the `versions` finding for a version source that holds more than one value, as it does the check's other findings.
 
 ## [0.7.15] - 2026-12-08
 

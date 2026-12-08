@@ -192,6 +192,19 @@ class AlsoSourceTests(Base):
         r = self.proj(lock_root="1.2.2")
         self.assertBlocks(r.run("verify"), "holds more than one value: 1.2.2, 1.2.3, but package.json says 1.2.3")
 
+    def test_an_allow_entry_silences_a_source_with_two_values(self):
+        r = self.repo()
+        r.settings(release={"source": {"type": "xcode", "path": "p.pbxproj"}})
+        r.stage("p.pbxproj", "MARKETING_VERSION = 1.2.3;\nMARKETING_VERSION = 1.2.4;\n")
+        self.assertBlocks(r.run("verify"), "more than one value")
+        r.settings(allow=[{"rule": "versions", "path": "p.pbxproj", "reason": "two targets"}])
+        self.assertPasses(r.run("verify"))
+
+    def test_an_allow_entry_silences_an_also_finding(self):
+        r = self.proj("1.2.2", "1.2.2")
+        r.settings(allow=[{"rule": "versions", "path": "package-lock.json", "reason": "locked separately"}])
+        self.assertPasses(r.run("verify"))
+
     def test_a_malformed_also_is_an_error(self):
         r = self.proj(also={"type": "package-lock", "path": "package-lock.json"})
         self.assertErrors(r.run("verify"), "release.also must be a list")

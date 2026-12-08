@@ -165,7 +165,8 @@ def check_versions(ctx) -> List[Finding]:
     sources = version_sources(conf)
     versions = _versions(ctx, sources[0])
     if len(versions) != 1:
-        return [Finding("versions", conf["source"]["path"], 0, "the version source holds more than one value", "versions")]
+        f = Finding("versions", conf["source"]["path"], 0, "the version source holds more than one value", "versions")
+        return [] if ctx.allowed(f) else [f]  # with no single version there is nothing else to compare
     version = next(iter(versions))
     for source in sources[1:]:
         found = _versions(ctx, source, key="release.also")
