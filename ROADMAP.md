@@ -2,6 +2,8 @@
 
 ## Active
 
+- Make the `versions` check read the `release.also` sources too. Today `check_versions` (`commit_checks/release.py`) reads only `release.source`, so a lock file whose version disagrees is caught only by `open` and `release`, not on every commit.
+
 ## Icebox
 
 - Let the Judarn editor rewrite `Package.resolved` version 1 and the workspace copies of `Package.resolved` (`X.xcworkspace/...`). Both are read today, and roll-out blocks or notes them instead of editing.
