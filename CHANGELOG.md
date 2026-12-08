@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.7.16] - Unreleased
+
 ## [0.7.15] - 2026-12-08
 
 - `open` refuses to run on a branch other than `main`, as `release` does.
