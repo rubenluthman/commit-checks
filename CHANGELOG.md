@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.7.13] - Unreleased
+
 ## [0.7.12] - 2026-12-08
 
 - `roll-out` keeps a repository's notes in its result line when `git push` or `gh pr create` is stopped at its limit. A consumer whose other pins fail to move (failed checks, a refused commit, a failed or stopped push) still names the pins its gate held.
