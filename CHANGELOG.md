@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.7.14] - Unreleased
+
 ## [0.7.13] - 2026-12-08
 
 - New commands `open [X.Y.Z]` and `release`, driven by the `release` block that the `versions` check reads. `open` sets the version files (and the build number) and renames the changelog's Unreleased heading in one commit; `release` dates the heading, runs `scripts/verify_commit.sh`, commits, makes the annotated tag, pushes `main` and the tag, and checks the remote tag. `release.also` lists more version files; the new source type `package-lock` covers an npm lock file. Versions 1.0.0 and later need `--owner-agreed`.
