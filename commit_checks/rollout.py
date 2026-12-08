@@ -293,12 +293,12 @@ def undeclared(root: str, others: List[PinType]) -> List[str]:
 
 
 def _with_held(result: Result, held_pins: List[Planned], held: Dict[str, str]) -> Result:
-    """A consumer whose other pins moved still needs attention for the ones that were held. A result that already
-    needs attention keeps its status and names the held pins too."""
+    """A consumer with held pins needs attention for them whatever happened to its other pins: a result that counts as
+    fine (moved, would move, waits) becomes `held`; any other keeps its status. Both name the held pins."""
     if not held_pins:
         return result
     why = ", ".join("%s (%s)" % (t.name, held[t.name]) for t, _g, _p in held_pins)
-    status = "held" if result.status in ("updated", "would update") else result.status
+    status = "held" if result.status in OK else result.status
     return Result(result.name, status, "%s; held: %s" % (result.detail, why), result.notes)
 
 
@@ -307,6 +307,8 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
     """`held` maps a package name to the reason this consumer's move of it is held; its other pins still move."""
     held = held or {}
     name, root = entry["name"], entry["path"]
+    notes: List[str] = []
+    held_pins: List[Planned] = []
     if not os.path.isdir(root):
         return Result(name, "blocked", "folder not found")
     try:
@@ -316,7 +318,7 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
         if problems:
             return Result(name, "blocked", "; ".join(problems))
         planned: List[Planned] = [(ptype, target, ptype.inspect(root, target, entry)) for ptype, target in pins]
-        notes = [n for _t, _g, pin in planned for n in pin.notes]
+        notes.extend(n for _t, _g, pin in planned for n in pin.notes)
         for ptype, _t in pins:  # the reader's problems, under every status; a note that already says one is not repeated
             for text in ptype.read(root, entry).problems:
                 if not any(n.startswith(text) for n in notes):
@@ -349,11 +351,11 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
             return Result(name, "held", "; ".join(sorted({held[t.name] for t, _g, _p in held_pins})), notes)
         stuck = [pin.detail for _t, _g, pin in updates if pin.status == "blocked"]
         if stuck:
-            return Result(name, "blocked", "; ".join(stuck), notes)
+            return _with_held(Result(name, "blocked", "; ".join(stuck), notes), held_pins, held)
         if run.push:
             problem = _sync_problem(root, default)
             if problem:
-                return Result(name, "skipped", problem, notes)
+                return _with_held(Result(name, "skipped", problem, notes), held_pins, held)
         paths: List[str] = []
         for _t, _g, pin in updates:
             for rel in sorted(pin.files):
@@ -369,7 +371,7 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
             return _with_held(Result(name, "would update", "%s (%s%s)" % (verb, ", ".join(paths), where), notes), held_pins, held)
         return _with_held(_apply(entry, root, updates, run, default, collab, verb, notes), held_pins, held)
     except (CheckError, OSError, subprocess.SubprocessError) as exc:
-        return Result(name, "blocked", str(exc))
+        return _with_held(Result(name, "blocked", str(exc), notes), held_pins, held)
 
 
 def _restore_modules(root: str, aside: Optional[str], had: bool) -> Optional[str]:

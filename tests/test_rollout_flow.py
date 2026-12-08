@@ -269,6 +269,27 @@ class TestSeveralGates(FlowBase):
         self.assertBlocks(proc)
         self.assertUntouched(a, head)
 
+    def test_a_held_pin_beside_a_wait_needs_attention(self):
+        self.add_release("v1.2.0", LOADER_BUMP)
+        self.both("alpha", verify=VERIFY_OK)
+        proc = self.roll(None, "--apply", list_path=self.gates("go", "hold"), pins={"commit-checks": "v1.2.0", "judarn": "v1.1.0"},
+                         env={"JUDARN_PATH": self.pkg})
+        self.assertBlocks(proc)
+        self.assertIn("HELD           alpha: waits for its next version; held: judarn (gate: why hold)", proc.stdout)
+        self.assertIn("1 need attention: alpha.", proc.stdout)
+
+    def test_an_error_after_the_gates_still_names_the_held_pins(self):
+        a = self.both("alpha", verify=VERIFY_OK)
+        git(a, "rm", "-q", "--cached", ".commit-checks.json")
+        write(os.path.join(a, ".gitignore"), ".commit-checks.json\n")
+        git(a, "add", ".gitignore")
+        git(a, "commit", "-q", "-m", "chore: keep the settings local")
+        git(a, "push", "-q", "origin", "main")
+        proc = self.roll(None, "--apply", list_path=self.gates("go", "hold"), pins={"commit-checks": "v1.1.0", "judarn": "v1.1.0"},
+                         env={"JUDARN_PATH": self.pkg})
+        self.assertBlocks(proc)
+        self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .* is not tracked; held: judarn \(gate: why hold\)$")
+
     def test_a_gate_runs_once_for_its_own_pin(self):
         self.both("alpha")
         count = os.path.join(self.tmp, "gate-count")
