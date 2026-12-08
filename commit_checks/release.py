@@ -25,8 +25,33 @@ CONVENTIONAL = re.compile(r"^(?:%s)(?:\([^()\s]+\))?!?: \S" % TYPES)
 EXEMPT_SUBJECT = re.compile(r'^(?:Merge |Revert "|fixup! |squash! )')
 
 
-def _versions(ctx, source, text: Optional[str] = None) -> Set[str]:
+def versions_in_text(source, text: str) -> Set[str]:
+    """The version values a `release.source` finds in `text`."""
     kind = source.get("type")
+    path = source.get("path")
+    if kind in ("package-json", "package-lock"):
+        try:
+            data = json.loads(text)
+            found = {str(data["version"])}
+            if kind == "package-lock" and isinstance(data.get("packages"), dict) and "" in data["packages"]:
+                found.add(str(data["packages"][""]["version"]))
+            return found
+        except (ValueError, KeyError, TypeError):
+            raise CheckError("cannot read the version from " + str(path))
+    pattern = source.get("pattern") if kind == "regex" else PRESETS.get(kind or "")
+    if not pattern:
+        raise CheckError("release.source.type must be package-json, package-lock, xcode, pyproject, plist or regex")
+    found = set()
+    for m in re.finditer(pattern, text):
+        value = next((g for g in m.groups() if g), None)
+        if value:
+            found.add(value.strip())
+    if not found:
+        raise CheckError("no version found in " + str(path))
+    return found
+
+
+def _versions(ctx, source, text: Optional[str] = None) -> Set[str]:
     path = source.get("path")
     if not path:
         raise CheckError("release.source needs a path")
@@ -34,22 +59,7 @@ def _versions(ctx, source, text: Optional[str] = None) -> Set[str]:
         raise CheckError("release.source file is not tracked: " + path)
     if text is None:
         text = read_index(ctx.root, path)
-    if kind == "package-json":
-        try:
-            return {str(json.loads(text)["version"])}
-        except (ValueError, KeyError, TypeError):
-            raise CheckError("cannot read the version from " + path)
-    pattern = source.get("pattern") if kind == "regex" else PRESETS.get(kind or "")
-    if not pattern:
-        raise CheckError("release.source.type must be package-json, xcode, pyproject, plist or regex")
-    found = set()
-    for m in re.finditer(pattern, text):
-        value = next((g for g in m.groups() if g), None)
-        if value:
-            found.add(value.strip())
-    if not found:
-        raise CheckError("no version found in " + path)
-    return found
+    return versions_in_text(source, text)
 
 
 def _build_numbers(build, text: str, where: str) -> Set[tuple]:

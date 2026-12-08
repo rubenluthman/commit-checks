@@ -1,0 +1,256 @@
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+
+from support import Base
+
+TODAY = datetime.date.today().isoformat()
+CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n- work\n\n## [0.2.3] - 2026-01-01\n\n- old\n"
+PBX = "\t\t\t\tMARKETING_VERSION = 0.4.9;\n\t\t\t\tCURRENT_PROJECT_VERSION = 7;\n\t\t\t\tMARKETING_VERSION = 0.4.9;\n"
+
+
+class OpenReleaseBase(Base):
+    CHECK = "release-command"
+
+    def setup_repo(self, release, files, changelog=None, verify="exit 0", tag=None):
+        r = self.repo()
+        r.settings(release=release)
+        for rel, text in files.items():
+            r.write(rel, text)
+        r.write("CHANGELOG.md", CHANGELOG if changelog is None else changelog)
+        r.write("scripts/verify_commit.sh", "#!/bin/sh\n" + verify + "\n")
+        os.chmod(r.path("scripts/verify_commit.sh"), 0o755)
+        r.git("add", "-A")
+        r.git("commit", "-q", "-m", "chore: start")
+        self.origin = tempfile.mkdtemp(prefix="cc-origin-")
+        self.addCleanup(shutil.rmtree, self.origin, True)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        r.git("remote", "add", "origin", self.origin)
+        r.git("push", "-q", "origin", "main")
+        if tag:
+            r.git("tag", "-a", tag, "-m", "chore: start")
+            r.git("push", "-q", "origin", tag)
+        return r
+
+    def pkg(self, version="0.2.3"):
+        return json.dumps({"name": "x", "version": version}, indent=2) + "\n"
+
+    def lock(self, version="0.2.3"):
+        return json.dumps({"name": "x", "version": version, "lockfileVersion": 3,
+                           "packages": {"": {"name": "x", "version": version}, "node_modules/y": {"version": "9.9.9"}}}, indent=2) + "\n"
+
+    def npm_repo(self, **kw):
+        rel = {"source": {"type": "package-json", "path": "package.json"},
+               "also": [{"type": "package-lock", "path": "package-lock.json"}]}
+        return self.setup_repo(rel, {"package.json": self.pkg(), "package-lock.json": self.lock()}, **kw)
+
+    def read(self, r, rel):
+        with open(r.path(rel)) as fh:
+            return fh.read()
+
+    def remote_tag(self, name):
+        proc = subprocess.run(["git", "ls-remote", self.origin, "refs/tags/%s^{}" % name], capture_output=True, text=True)
+        return proc.stdout.split()[0] if proc.stdout.strip() else ""
+
+
+class OpenTests(OpenReleaseBase):
+    def test_patch_default_sets_files_and_heading(self):
+        r = self.npm_repo()
+        self.assertPasses(r.run("open"))
+        self.assertEqual(json.loads(self.read(r, "package.json"))["version"], "0.2.4")
+        lock = json.loads(self.read(r, "package-lock.json"))
+        self.assertEqual((lock["version"], lock["packages"][""]["version"], lock["packages"]["node_modules/y"]["version"]), ("0.2.4", "0.2.4", "9.9.9"))
+        self.assertIn("## [0.2.4] - Unreleased\n", self.read(r, "CHANGELOG.md"))
+        self.assertNotIn("## [Unreleased]", self.read(r, "CHANGELOG.md"))
+        self.assertEqual(r.git("log", "-1", "--format=%s").stdout.strip(), "chore(release): open 0.2.4")
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+
+    def test_given_version(self):
+        r = self.npm_repo()
+        self.assertPasses(r.run("open", "0.3.0"))
+        self.assertEqual(json.loads(self.read(r, "package.json"))["version"], "0.3.0")
+        self.assertIn("open 0.3.0", r.git("log", "-1", "--format=%s").stdout)
+
+    def test_given_version_must_be_higher(self):
+        r = self.npm_repo()
+        self.assertErrors(r.run("open", "0.2.3"), "not higher")
+        self.assertErrors(r.run("open", "banana"), "X.Y.Z")
+
+    def test_one_point_zero_needs_the_flag(self):
+        r = self.setup_repo({"source": {"type": "pyproject", "path": "pyproject.toml"}},
+                            {"pyproject.toml": '[project]\nversion = "0.9.9"\n'},
+                            changelog="# C\n\n## [Unreleased]\n\n## [0.9.9] - 2026-01-01\n")
+        self.assertErrors(r.run("open", "1.0.0"), "--owner-agreed")
+        self.assertPasses(r.run("open", "1.0.0", "--owner-agreed"))
+        self.assertIn('version = "1.0.0"', self.read(r, "pyproject.toml"))
+
+    def test_build_number_rises_by_one(self):
+        rel = {"source": {"type": "xcode", "path": "P.pbxproj"}, "build": {"type": "xcode-build", "path": "P.pbxproj"}}
+        r = self.setup_repo(rel, {"P.pbxproj": PBX}, changelog="# C\n\n## [Unreleased]\n\n## [0.4.9] - 2026-01-01\n")
+        self.assertPasses(r.run("open"))
+        text = self.read(r, "P.pbxproj")
+        self.assertEqual(text.count("MARKETING_VERSION = 0.4.10;"), 2)
+        self.assertIn("CURRENT_PROJECT_VERSION = 8;", text)
+
+    def test_two_part_build_number_raises_the_last_part(self):
+        pattern = r"(?s)<key>major</key>\s*<integer>(\d+)</integer>.*?<key>minor</key>\s*<integer>(\d+)</integer>"
+        rel = {"source": {"type": "regex", "path": "f.plist", "pattern": r"ver (\d+\.\d+\.\d+)"},
+               "build": {"type": "regex", "path": "f.plist", "pattern": pattern}}
+        plist = "ver 0.4.9\n<key>major</key>\n<integer>1</integer>\n<key>minor</key>\n<integer>9</integer>\n"
+        r = self.setup_repo(rel, {"f.plist": plist}, changelog="# C\n\n## [Unreleased]\n\n## [0.4.9] - 2026-01-01\n")
+        self.assertPasses(r.run("open"))
+        text = self.read(r, "f.plist")
+        self.assertIn("ver 0.4.10", text)
+        self.assertIn("<integer>1</integer>", text)
+        self.assertIn("<integer>10</integer>", text)
+
+    def test_source_read_from_the_changelog_heading(self):
+        pattern = r"(?m)\A[\s\S]*?^## \[(\d+\.\d+\.\d+)\]"
+        r = self.setup_repo({"source": {"type": "regex", "path": "CHANGELOG.md", "pattern": pattern}}, {})
+        self.assertPasses(r.run("open"))
+        self.assertIn("## [0.2.4] - Unreleased\n", self.read(r, "CHANGELOG.md"))
+
+    def test_heading_is_inserted_when_there_is_no_unreleased_section(self):
+        r = self.npm_repo(changelog="# Changelog\n\n## [0.2.3] - 2026-01-01\n\n- old\n")
+        self.assertPasses(r.run("open"))
+        text = self.read(r, "CHANGELOG.md")
+        self.assertTrue(text.startswith("# Changelog\n\n## [0.2.4] - Unreleased\n\n## [0.2.3] - 2026-01-01\n"), text)
+
+    def test_refuses_a_version_that_is_already_open(self):
+        r = self.npm_repo()
+        self.assertPasses(r.run("open"))
+        self.assertErrors(r.run("open"), "already opens")
+
+    def test_dirty_version_file_is_refused_but_other_edits_are_not_committed(self):
+        r = self.npm_repo()
+        r.write("notes.txt", "mine\n")
+        r.git("add", "notes.txt")
+        self.assertPasses(r.run("open"))
+        self.assertIn("notes.txt", r.git("status", "--porcelain").stdout)
+        self.assertNotIn("notes.txt", r.git("show", "--stat", "--format=", "HEAD").stdout)
+        r.write("package.json", self.pkg("9.9.9"))
+        self.assertErrors(r.run("open", "2.0.0", "--owner-agreed"), "uncommitted")
+
+    def test_disagreeing_files_are_an_error(self):
+        r = self.setup_repo({"source": {"type": "package-json", "path": "package.json"},
+                             "also": [{"type": "package-lock", "path": "package-lock.json"}]},
+                            {"package.json": self.pkg(), "package-lock.json": self.lock("0.2.0")})
+        self.assertErrors(r.run("open"), "disagree")
+
+    def test_dry_run_writes_nothing(self):
+        r = self.npm_repo()
+        proc = r.run("open", "--dry-run")
+        self.assertPasses(proc)
+        self.assertIn("would open 0.2.4", proc.stdout)
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(r.git("log", "-1", "--format=%s").stdout.strip(), "chore: start")
+
+    def test_no_release_block_is_an_error(self):
+        r = self.repo()
+        self.assertErrors(r.run("open"), "no release.source")
+
+
+class ReleaseTests(OpenReleaseBase):
+    def opened(self, **kw):
+        r = self.npm_repo(**kw)
+        self.assertPasses(r.run("open"))
+        r.git("push", "-q", "origin", "main")
+        return r
+
+    def test_release_dates_commits_tags_and_pushes(self):
+        r = self.opened()
+        proc = r.run("release")
+        self.assertPasses(proc)
+        head = r.git("rev-parse", "HEAD").stdout.strip()
+        self.assertIn("## [0.2.4] - %s\n" % TODAY, self.read(r, "CHANGELOG.md"))
+        self.assertEqual(r.git("log", "-1", "--format=%s").stdout.strip(), "chore(release): 0.2.4")
+        self.assertEqual(r.git("cat-file", "-t", "v0.2.4").stdout.strip(), "tag")
+        self.assertEqual(r.git("tag", "-l", "v0.2.4", "--format=%(contents:subject)").stdout.strip(), "chore(release): 0.2.4")
+        self.assertEqual(self.remote_tag("v0.2.4"), head)
+        self.assertEqual(subprocess.run(["git", "rev-parse", "main"], cwd=self.origin, capture_output=True, text=True).stdout.strip(), head)
+        self.assertIn(head, proc.stdout)
+
+    def test_subject_option_becomes_commit_and_tag_message(self):
+        r = self.opened()
+        self.assertPasses(r.run("release", "-m", "feat(x): add y, 0.2.4"))
+        self.assertEqual(r.git("log", "-1", "--format=%s").stdout.strip(), "feat(x): add y, 0.2.4")
+        self.assertEqual(r.git("tag", "-l", "v0.2.4", "--format=%(contents:subject)").stdout.strip(), "feat(x): add y, 0.2.4")
+
+    def test_bad_subject_is_refused_before_anything_changes(self):
+        r = self.opened()
+        self.assertErrors(r.run("release", "-m", "released it"), "type(scope)")
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+
+    def test_dirty_tree_is_refused(self):
+        r = self.opened()
+        r.write("stray.txt", "x\n")
+        self.assertErrors(r.run("release"), "not clean")
+        self.assertEqual(r.git("tag", "-l").stdout, "")
+
+    def test_origin_moved_is_refused(self):
+        r = self.opened()
+        other = tempfile.mkdtemp(prefix="cc-other-")
+        self.addCleanup(shutil.rmtree, other, True)
+        subprocess.run(["git", "clone", "-q", self.origin, other], check=True)
+        for k, v in (("user.email", "1+t@users.noreply.github.com"), ("user.name", "T")):
+            subprocess.run(["git", "config", k, v], cwd=other, check=True)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "chore: other"], cwd=other, check=True)
+        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=other, check=True)
+        self.assertErrors(r.run("release"), "is not origin/main")
+        self.assertEqual(r.git("tag", "-l").stdout, "")
+
+    def test_unpushed_commit_is_refused(self):
+        r = self.opened()
+        r.git("commit", "-q", "--allow-empty", "-m", "chore: local")
+        self.assertErrors(r.run("release"), "is not origin/main")
+
+    def test_tag_on_origin_is_refused(self):
+        r = self.opened()
+        subprocess.run(["git", "tag", "-a", "v0.2.4", "-m", "x", "HEAD"], cwd=r.root, check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null"))
+        r.git("push", "-q", "origin", "v0.2.4")
+        r.git("tag", "-d", "v0.2.4")
+        self.assertErrors(r.run("release"), "exists on origin")
+
+    def test_failed_verify_leaves_the_heading_as_it_was(self):
+        r = self.opened(verify="exit 1")
+        self.assertErrors(r.run("release"), "failed")
+        self.assertIn("## [0.2.4] - Unreleased", self.read(r, "CHANGELOG.md"))
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(r.git("tag", "-l").stdout, "")
+
+    def test_verify_sees_the_dated_heading_in_the_index(self):
+        r = self.opened(verify='git show :CHANGELOG.md | grep -q "^## \\[0.2.4\\] - %s$"' % TODAY)
+        self.assertPasses(r.run("release"))
+
+    def test_an_unopened_version_is_refused(self):
+        r = self.npm_repo()
+        self.assertErrors(r.run("release"), "already has a date")
+
+    def test_nothing_to_release_when_the_heading_has_a_date(self):
+        r = self.opened()
+        self.assertPasses(r.run("release"))
+        self.assertErrors(r.run("release"), "already")
+
+    def test_one_point_zero_needs_the_flag(self):
+        r = self.setup_repo({"source": {"type": "pyproject", "path": "pyproject.toml"}},
+                            {"pyproject.toml": '[project]\nversion = "1.0.0"\n'},
+                            changelog="# C\n\n## [1.0.0] - Unreleased\n")
+        self.assertErrors(r.run("release"), "--owner-agreed")
+        self.assertPasses(r.run("release", "--owner-agreed"))
+        self.assertEqual(self.remote_tag("v1.0.0"), r.git("rev-parse", "HEAD").stdout.strip())
+
+    def test_plain_tag_style_follows_the_existing_tags(self):
+        r = self.opened(tag="0.2.3")
+        self.assertPasses(r.run("release"))
+        self.assertEqual(self.remote_tag("0.2.4"), r.git("rev-parse", "HEAD").stdout.strip())
+
+    def test_dry_run_changes_nothing(self):
+        r = self.opened()
+        proc = r.run("release", "--dry-run")
+        self.assertPasses(proc)
+        self.assertIn("would release 0.2.4", proc.stdout)
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(r.git("tag", "-l").stdout, "")

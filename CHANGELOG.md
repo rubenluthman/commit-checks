@@ -2,6 +2,8 @@
 
 ## [0.7.13] - Unreleased
 
+- New commands `open [X.Y.Z]` and `release`, driven by the `release` block that the `versions` check reads. `open` sets the version files (and the build number) and renames the changelog's Unreleased heading in one commit; `release` dates the heading, runs `scripts/verify_commit.sh`, commits, makes the annotated tag, pushes `main` and the tag, and checks the remote tag. `release.also` lists more version files; the new source type `package-lock` covers an npm lock file. Versions 1.0.0 and later need `--owner-agreed`.
+
 ## [0.7.12] - 2026-12-08
 
 - `roll-out` keeps a repository's notes in its result line when `git push` or `gh pr create` is stopped at its limit. A consumer whose other pins fail to move (failed checks, a refused commit, a failed or stopped push) still names the pins its gate held.

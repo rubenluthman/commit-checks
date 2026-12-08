@@ -111,7 +111,17 @@ One regular expression per line, case-insensitive, `#` for comments. The list li
 
 ## Commands
 
-`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `pins` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `open`, `release`, `pins` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+
+## Opening and releasing a version
+
+Both commands read the `release` block that the `versions` check reads, so no repository lists its version files twice. Run them from the repository's main checkout. `release.also` (optional) lists more version sources of the same shape as `release.source`, such as `{"type": "package-lock", "path": "package-lock.json"}`; every source must hold the same version. The extra source type `package-lock` reads and writes both version fields of an npm lock file. A source that reads the changelog heading itself (a `regex` on `CHANGELOG.md`) changes with the heading and is not written twice.
+
+`commit-checks open [X.Y.Z] [--owner-agreed] [--dry-run]` opens the next version: the next patch of the current one, or the version given, which must be higher. It sets every version source, raises the `release.build` number by one in its last part, renames `## [Unreleased]` to `## [X.Y.Z] - Unreleased` (or inserts that heading above the newest release when the changelog has no Unreleased section), reads every source back to check it says X.Y.Z, and commits only those files as `chore(release): open X.Y.Z`. It stops when one of those files has uncommitted changes, when the changelog already opens a version, or when the version files disagree. Other staged or changed files stay out of the commit.
+
+`commit-checks release [-m SUBJECT] [--owner-agreed] [--dry-run]` ships the open version. It stops unless: the branch is `main`, the working tree is clean, the version sources agree with the top changelog heading, that heading is undated, the tag is free locally and on `origin`, and `HEAD` equals `origin/main` after a fetch. Then it dates the heading with today's date, stages it, runs `scripts/verify_commit.sh` (a failure puts the heading back and commits nothing), commits only the changelog with SUBJECT (default `chore(release): X.Y.Z`; it must be a Conventional Commits subject), makes an annotated tag whose message is that subject, pushes `main` and then the tag, and checks that the tag on `origin` points at `HEAD`. The tag is `vX.Y.Z`, or `X.Y.Z` when the repository's release tags have no `v`. To ship code with the release, commit it first and release the clean tree.
+
+Neither command takes a version of 1.0.0 or later without `--owner-agreed`. `--dry-run` runs every check and says what it would do, and changes nothing.
 
 ## Skipping builds on docs changes
 

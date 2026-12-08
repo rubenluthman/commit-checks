@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from . import changes, checks, gitutil, pinreport, release, rollout, settings
+from . import changes, checks, gitutil, pinreport, release, releasecmd, rollout, settings
 from .errors import CheckError, Finding
 
 USAGE = """usage: commit-checks MODE
@@ -23,6 +23,12 @@ USAGE = """usage: commit-checks MODE
   pins --list FILE --package NAME ... [--json]
                         read which release of each package every listed consumer pins
                         (read-only: no tag, no network, no edits)
+  open [X.Y.Z] [--owner-agreed] [--dry-run]
+                        open the next version (next patch, or the one given): set the version files named in
+                        `release` and rename the changelog's Unreleased heading, in one `chore(release): open X.Y.Z` commit
+  release [-m SUBJECT] [--owner-agreed] [--dry-run]
+                        release the open version: check the tree and origin, date the heading, run scripts/verify_commit.sh,
+                        commit, tag (message = subject), push main then the tag, and confirm the remote tag is HEAD
   docs-only             exit 0 when every changed file is docs (a script may skip its build and tests),
                         1 when code changed or it cannot tell, 2 when it could not run
 """
@@ -77,6 +83,10 @@ def _run(argv: List[str]) -> int:
         return rollout.main(argv[1:])
     if mode == "pins":
         return pinreport.main(argv[1:])
+    if mode == "open":
+        return releasecmd.open_main(argv[1:], os.getcwd())
+    if mode == "release":
+        return releasecmd.release_main(argv[1:], os.getcwd())
     if mode == "docs-only":
         root = gitutil.toplevel(os.getcwd())
         conf = settings.load(root)

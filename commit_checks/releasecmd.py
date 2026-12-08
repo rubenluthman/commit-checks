@@ -1,0 +1,319 @@
+"""`open` and `release`: open the next version, and tag and push a finished one.
+
+Both read the `release` block of `.commit-checks.json` that the version guard reads. `release.also` lists more
+version sources (same shape as `release.source`) that must carry the same version, such as a lock file.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+from typing import Dict, List, Optional, Tuple
+
+from . import gitutil, release, settings
+from .errors import CheckError
+
+ORIGIN = "origin"
+BRANCH = "main"
+VERIFY = "scripts/verify_commit.sh"
+SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+VERSIONED = re.compile(r"^## \[v?(\d+\.\d+\.\d+)[^\]\s]*\](.*)$", re.M)
+UNRELEASED = re.compile(r"^## \[Unreleased\][ \t]*$", re.M)
+PUSH_TIMEOUT = 600
+
+OPEN_USAGE = "usage: commit-checks open [X.Y.Z] [--owner-agreed] [--dry-run]"
+RELEASE_USAGE = "usage: commit-checks release [-m SUBJECT] [--owner-agreed] [--dry-run]"
+
+
+def _out(args: List[str], root: str, ok=(0,), timeout: int = gitutil.GIT_TIMEOUT) -> str:
+    return gitutil.run(args, root, ok=ok, timeout=timeout).stdout.decode("utf-8", "replace").strip()
+
+
+def _parse(argv: List[str], usage: str, flags: Dict[str, bool], takes_version: bool, takes_message: bool):
+    version = None
+    message = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in flags:
+            flags[a] = True
+        elif a == "-m" and takes_message and i + 1 < len(argv):
+            i += 1
+            message = argv[i]
+        elif takes_version and version is None and not a.startswith("-"):
+            version = a
+        else:
+            raise CheckError(usage)
+        i += 1
+    return version, message
+
+
+def _config(root: str):
+    conf = settings.load(root).data.get("release")
+    if not conf or not isinstance(conf.get("source"), dict) or not conf["source"].get("path"):
+        raise CheckError("this repository has no release.source in .commit-checks.json")
+    sources = [conf["source"]] + list(conf.get("also", []))
+    for s in sources:
+        if not isinstance(s, dict) or not s.get("path"):
+            raise CheckError("every release.also entry needs a type and a path")
+    return conf, sources, conf.get("changelog", "CHANGELOG.md")
+
+
+def _tuple(version: str) -> Tuple[int, int, int]:
+    m = SEMVER.match(version)
+    if not m:
+        raise CheckError("version must look like X.Y.Z, got %r" % version)
+    return tuple(int(x) for x in m.groups())  # type: ignore
+
+
+def _guard_major(version: str, agreed: bool) -> None:
+    if _tuple(version)[0] >= 1 and not agreed:
+        raise CheckError("version %s is 1.0.0 or later; pass --owner-agreed once the owner has agreed to it" % version)
+
+
+def _read(root: str, rel: str) -> str:
+    path = os.path.join(root, rel)
+    if rel not in set(gitutil.index_paths(root)):
+        raise CheckError("version file is not tracked: " + rel)
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CheckError("cannot read %s: %s" % (rel, exc))
+
+
+def _write(root: str, rel: str, text: str) -> None:
+    with open(os.path.join(root, rel), "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+
+def _require_clean(root: str, paths: List[str]) -> None:
+    dirty = _out(["status", "--porcelain", "--"] + paths, root)
+    if dirty:
+        raise CheckError("these files have uncommitted changes; commit or discard them first:\n" + dirty)
+
+
+def _spans(pattern: str, text: str) -> List[Tuple[int, int]]:
+    """The span of the group that matched in each match of `pattern`."""
+    out = []
+    for m in re.finditer(pattern, text):
+        for i in range(1, (m.re.groups or 0) + 1):
+            if m.group(i):
+                out.append(m.span(i))
+                break
+    return out
+
+
+def _replace_spans(text: str, spans: List[Tuple[int, int]], value: str) -> str:
+    for a, b in sorted(spans, reverse=True):
+        text = text[:a] + value + text[b:]
+    return text
+
+
+def set_version(source: dict, text: str, new: str) -> str:
+    """`text` with every version value the source reads set to `new`."""
+    kind = source.get("type")
+    if kind in ("package-json", "package-lock"):
+        out = re.sub(r'(?m)^(  "version"\s*:\s*")[^"]*(")', lambda m: m.group(1) + new + m.group(2), text, count=1)
+        if kind == "package-lock":
+            out = re.sub(r'("packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?"version"\s*:\s*")[^"]*(")',
+                         lambda m: m.group(1) + new + m.group(2), out, count=1)
+        return out
+    pattern = source.get("pattern") if kind == "regex" else release.PRESETS.get(kind or "")
+    if not pattern:
+        raise CheckError("release.source.type must be package-json, package-lock, xcode, pyproject, plist or regex")
+    spans = _spans(pattern, text)
+    if not spans:
+        raise CheckError("no version found in " + str(source.get("path")))
+    return _replace_spans(text, spans, new)
+
+
+def bump_build(build: dict, text: str, where: str) -> Tuple[str, tuple, tuple]:
+    """`text` with the build number raised by one in its last part; also the old and new numbers."""
+    kind = build.get("type")
+    pattern = build.get("pattern") if kind == "regex" else release.BUILD_PRESETS.get(kind or "")
+    now = next(iter(_one(release._build_numbers(build, text, where), where)))
+    new = now[:-1] + (now[-1] + 1,)
+    spans = _spans(pattern, text)
+    first = re.search(pattern, text)
+    groups = [g for g in first.groups() if g is not None and g.strip()]
+    if len(groups) == 1:
+        text = _replace_spans(text, spans, ".".join(str(n) for n in new))
+    else:
+        last = []
+        for m in re.finditer(pattern, text):
+            idx = [i for i in range(1, m.re.groups + 1) if m.group(i) is not None and m.group(i).strip()]
+            last.append(m.span(idx[-1]))
+        text = _replace_spans(text, last, str(new[-1]))
+    return text, now, new
+
+
+def _one(values, where: str):
+    if len(values) != 1:
+        raise CheckError("%s holds more than one value" % where)
+    return values
+
+
+def open_heading(text: str, new: str) -> str:
+    """The changelog with the heading of the version being opened. Unreleased becomes `## [new] - Unreleased`."""
+    heading = "## [%s] - Unreleased" % new
+    first = VERSIONED.search(text)
+    if first and re.match(r"^\s*-\s*Unreleased\s*$", first.group(2)):
+        raise CheckError("the changelog already opens version %s" % first.group(1))
+    if UNRELEASED.search(text):
+        return UNRELEASED.sub(heading, text, count=1)
+    if not first:
+        raise CheckError('the changelog has no "## [" heading to open the version above')
+    return text[:first.start()] + heading + "\n\n" + text[first.start():]
+
+
+def _current_version(sources: List[dict], texts: Dict[str, str]) -> str:
+    found = []
+    for s in sources:
+        vals = release.versions_in_text(s, texts[s["path"]])
+        if len(vals) != 1:
+            raise CheckError("%s holds more than one version value" % s["path"])
+        found.append((s["path"], next(iter(vals))))
+    if len({v for _p, v in found}) != 1:
+        raise CheckError("the version files disagree: " + ", ".join("%s %s" % pv for pv in found))
+    return found[0][1]
+
+
+def open_main(argv: List[str], cwd: str) -> int:
+    flags = {"--owner-agreed": False, "--dry-run": False}
+    target, _m = _parse(argv, OPEN_USAGE, flags, True, False)
+    root = gitutil.toplevel(cwd)
+    conf, sources, changelog = _config(root)
+    build = conf.get("build")
+    paths = []
+    for p in [s["path"] for s in sources] + ([build["path"]] if build else []) + [changelog]:
+        if p not in paths:
+            paths.append(p)
+    _require_clean(root, paths)
+    texts = {p: _read(root, p) for p in paths}
+    current = _current_version(sources, texts)
+    if target is None:
+        a, b, c = _tuple(current)
+        target = "%d.%d.%d" % (a, b, c + 1)
+    if _tuple(target) <= _tuple(current):
+        raise CheckError("version %s is not higher than the current %s" % (target, current))
+    _guard_major(target, flags["--owner-agreed"])
+    new_texts = dict(texts)
+    new_texts[changelog] = open_heading(texts[changelog], target)
+    for s in sources:
+        if s["path"] != changelog:  # a source read from the changelog heading changes with the heading
+            new_texts[s["path"]] = set_version(s, new_texts[s["path"]], target)
+    build_note = ""
+    if build:
+        new_texts[build["path"]], old_b, new_b = bump_build(build, new_texts[build["path"]], build["path"])
+        build_note = ", build %s -> %s" % (".".join(map(str, old_b)), ".".join(map(str, new_b)))
+    for s in sources:
+        got = release.versions_in_text(s, new_texts[s["path"]])
+        if got != {target}:
+            raise CheckError("%s would read %s after the edit, not %s; nothing was written" % (s["path"], ", ".join(sorted(got)), target))
+    changed = [p for p in paths if new_texts[p] != texts[p]]
+    subject = "chore(release): open " + target
+    if flags["--dry-run"]:
+        sys_out("would open %s (from %s%s) in: %s\ncommit: %s" % (target, current, build_note, ", ".join(changed), subject))
+        return 0
+    for p in changed:
+        _write(root, p, new_texts[p])
+    gitutil.run(["add", "--"] + changed, root)
+    gitutil.run(["commit", "-q", "-m", subject, "--"] + changed, root, timeout=PUSH_TIMEOUT)
+    sys_out("opened %s (from %s%s): %s" % (target, current, build_note, ", ".join(changed)))
+    return 0
+
+
+def sys_out(text: str) -> None:
+    sys.stdout.write(text + "\n")
+
+
+def _tag_name(root: str, version: str) -> str:
+    names = _out(["for-each-ref", "--format=%(refname:short)", "refs/tags"], root).split()
+    plain = any(re.match(r"^\d+\.\d+\.\d+$", n) for n in names)
+    prefixed = any(re.match(r"^v\d+\.\d+\.\d+$", n) for n in names)
+    return version if plain and not prefixed else "v" + version
+
+
+def _git_stream(args: List[str], root: str, timeout: int = PUSH_TIMEOUT) -> None:
+    try:
+        proc = subprocess.run(["git"] + args, cwd=root, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise CheckError("git timed out: git " + args[0])
+    if proc.returncode != 0:
+        raise CheckError("git %s failed (%d)" % (" ".join(args[:2]), proc.returncode))
+
+
+def _undo(root: str, paths: List[str]) -> None:
+    gitutil.run(["restore", "--staged", "--worktree", "--source=HEAD", "--"] + paths, root)
+
+
+def release_main(argv: List[str], cwd: str) -> int:
+    flags = {"--owner-agreed": False, "--dry-run": False}
+    _v, message = _parse(argv, RELEASE_USAGE, flags, False, True)
+    root = gitutil.toplevel(cwd)
+    conf, sources, changelog = _config(root)
+    paths = []
+    for p in [s["path"] for s in sources] + [changelog]:
+        if p not in paths:
+            paths.append(p)
+    texts = {p: _read(root, p) for p in paths}
+    version = _current_version(sources, texts)
+    _guard_major(version, flags["--owner-agreed"])
+    branch = _out(["rev-parse", "--abbrev-ref", "HEAD"], root)
+    if branch != BRANCH:
+        raise CheckError("the current branch is %r, not %s" % (branch, BRANCH))
+    status = _out(["status", "--porcelain"], root)
+    if status:
+        raise CheckError("the working tree is not clean; commit or discard first:\n" + status)
+    first = VERSIONED.search(texts[changelog])
+    if not first or first.group(1) != version:
+        raise CheckError("the top changelog heading does not name version %s" % version)
+    if re.match(r"^\s*-\s*\d{4}-\d{2}-\d{2}\s*$", first.group(2)):
+        raise CheckError("the changelog heading for %s already has a date; nothing to release (run commit-checks open for the next version)" % version)
+    if first.group(2).strip() not in ("", "- Unreleased"):
+        raise CheckError("cannot read the top changelog heading: " + first.group(0))
+    tag = _tag_name(root, version)
+    if gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/" + tag], root, ok=(0, 1)).returncode == 0:
+        raise CheckError("tag %s already exists locally" % tag)
+    verify = os.path.join(root, VERIFY)
+    if not os.access(verify, os.X_OK):
+        raise CheckError("%s is missing or not executable" % VERIFY)
+    gitutil.run(["fetch", "--quiet", ORIGIN], root, timeout=PUSH_TIMEOUT)
+    if _out(["ls-remote", "--tags", ORIGIN, "refs/tags/" + tag], root, timeout=PUSH_TIMEOUT):
+        raise CheckError("tag %s already exists on %s" % (tag, ORIGIN))
+    head = _out(["rev-parse", "HEAD"], root)
+    remote = _out(["rev-parse", "-q", "--verify", "refs/remotes/%s/%s" % (ORIGIN, BRANCH)], root, ok=(0, 1))
+    if not remote:
+        raise CheckError("%s/%s not found" % (ORIGIN, BRANCH))
+    if head != remote:
+        raise CheckError("HEAD (%s) is not %s/%s (%s); pull or push first" % (head[:7], ORIGIN, BRANCH, remote[:7]))
+    subject = message or "chore(release): " + version
+    if not release.CONVENTIONAL.match(subject):
+        raise CheckError("subject must look like type(scope): summary, got: " + subject)
+    today = datetime.date.today().isoformat()
+    dated = texts[changelog][:first.start()] + "## [%s] - %s" % (first.group(1), today) + texts[changelog][first.end():]
+    if flags["--dry-run"]:
+        sys_out("would release %s: date the heading %s, verify, commit %r, tag %s, push %s and the tag" % (version, today, subject, tag, BRANCH))
+        return 0
+    _write(root, changelog, dated)
+    gitutil.run(["add", "--", changelog], root)
+    verified = subprocess.run([verify], cwd=root).returncode == 0
+    if not verified:
+        _undo(root, [changelog])
+        raise CheckError("%s failed; the heading is back as it was and nothing was committed" % VERIFY)
+    gitutil.run(["commit", "-q", "-m", subject, "--", changelog], root, timeout=PUSH_TIMEOUT)
+    head_subject = _out(["log", "-1", "--format=%s", "HEAD"], root)
+    gitutil.run(["tag", "-a", tag, "-m", head_subject, "HEAD"], root)
+    _git_stream(["push", ORIGIN, BRANCH], root)
+    _git_stream(["push", ORIGIN, tag], root)
+    head = _out(["rev-parse", "HEAD"], root)
+    refs = _out(["ls-remote", ORIGIN, "refs/tags/%s^{}" % tag, "refs/tags/" + tag], root, timeout=PUSH_TIMEOUT)
+    remote_sha = refs.splitlines()[-1].split()[0] if refs else ""
+    if remote_sha != head:
+        raise CheckError("remote tag %s is %s, HEAD is %s" % (tag, remote_sha or "missing", head))
+    sys_out("release: %s is on %s at %s" % (tag, ORIGIN, head))
+    return 0
