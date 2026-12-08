@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.7.12] - Unreleased
+
 ## [0.7.11] - 2026-12-07
 
 - `roll-out` runs `git push`, `gh pr create` and each gate like its other commands: nothing they start outlives it, even when it is killed, and waits for the `heavy-run` lock do not count toward their limits. A failed gate now says the last line it wrote to stderr.
