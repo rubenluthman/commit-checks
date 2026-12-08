@@ -2,8 +2,7 @@
 
 ## [0.7.16] - Unreleased
 
-- The `versions` check reads the `release.also` sources too, so a file such as a lock file whose version disagrees with `release.source` fails on every commit, not only in `open` and `release`.
-- An `allow` entry now silences the `versions` finding for a version source that holds more than one value, as it does the check's other findings.
+- The `versions` check reads the `release.also` sources too, so a lock file whose version disagrees with `release.source` fails on every commit, not only in `open` and `release`; an `allow` entry now silences every one of its findings.
 - New check `verify-script`, on by default: `scripts/verify_commit.sh` runs its body from `main()` and ends with `main "$@"; exit`, so an edit to the file during a run cannot break that run.
 - `roll-out` wraps the script in the commit that moves the `commit-checks` pin, and runs it in full before that commit.
 
