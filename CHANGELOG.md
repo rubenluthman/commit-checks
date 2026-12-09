@@ -2,7 +2,7 @@
 
 ## [0.7.17] - Unreleased
 
-- The pinned actions move to releases that run on Node.js 24: `actions/checkout` v7.0.1 in `.github/workflows/ci.yml` and `templates/workflows/commit-checks.yml`, `actions/setup-python` v7.1.0 in `ci.yml`. Consumers that carry `templates/workflows/commit-checks.yml` get the new checkout pin; `roll-out` reports the change.
+- The pinned actions move to releases that run on Node.js 24: `actions/checkout` v7.0.1 in `.github/workflows/ci.yml` and `templates/workflows/commit-checks.yml`, `actions/setup-python` v7.1.0 in `ci.yml`. Consumers whose copy of `templates/workflows/commit-checks.yml` is unchanged get the new checkout pin through `roll-out`.
 - The whole `release` block is validated in one place: a malformed `build`, `changelog`, `code` or `source.path` exits 2 and names the setting instead of crashing. `open` puts back every file it wrote when a later write fails, and `--help` and `release --dry-run` list the steps in the order `release` runs them: verify, date, commit, tag, push.
 - `roll-out` replaces every pinned file with a new one of the same mode instead of writing into it, so a script that is running during a roll-out keeps reading the old bytes. A pinned file that is a symlink is not followed: that pin is `BLOCKED`, naming the link, and nothing is edited.
 - `roll-out` copies a changed `templates/workflows/*` file into the consumer's `.github/workflows/` in the pin commit when the consumer's copy matches the old release's template exactly; otherwise it reports the file with the reason (missing, edited or a symlink). Hooks and `install-hooks.sh` stay report-only.
