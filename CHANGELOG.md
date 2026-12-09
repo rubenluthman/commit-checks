@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.7.17] - Unreleased
+
 ## [0.7.16] - 2026-12-08
 
 - The `versions` check reads the `release.also` sources too, so a lock file whose version disagrees with `release.source` fails on every commit, not only in `open` and `release`; an `allow` entry now silences every one of its findings.
