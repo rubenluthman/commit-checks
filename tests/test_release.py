@@ -61,7 +61,9 @@ class VersionTests(Base):
         r.settings(release={"source": {"type": "package-json", "path": "package.json"}, "changelog": "CHANGELOG.md",
                             "code": ["*.json"], "build": {"type": "regex", "path": "package.json", "pattern": "(1)\\.2"}})
         r.stage("package.json", json.dumps({"version": "1.2.3"}))
-        self.assertNotIn("release.", r.run("verify").stderr)
+        res = r.run("verify")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("release.", res.stderr)
 
     def test_untracked_or_unreadable_sources_are_errors(self):
         r = self.proj({"type": "package-json", "path": "package.json"})
