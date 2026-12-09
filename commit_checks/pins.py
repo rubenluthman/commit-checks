@@ -288,20 +288,28 @@ class CommitChecksPin(PinType):
         repo = self.package_repo()
         return Target(self.name, tag, _verified_tag(repo, tag), repo)
 
+    # What `_workflow_copy` returns when it has nothing to copy and nothing to say.
+    QUIET = ""
+
     @staticmethod
     def _workflow_copy(root: str, target: Target, old_commit: str, rel: str, dest: str, files: Dict[str, bytes]) -> Optional[str]:
-        """Plan the copy of one changed workflow template into `files`. None when it is planned, else why it is not."""
+        """Plan the copy of one changed workflow template into `files`. None when it is planned, QUIET when
+        the consumer has nothing at `dest` and the old release had the template (it chose not to run that workflow),
+        else why it is not."""
         new = target.read_at(target.commit, rel)
         old = target.read_at(old_commit, rel)
+        path = os.path.join(root, dest)
+        absent = not os.path.lexists(path)
         if new is None:
-            return "the new release no longer has it"
+            return CommitChecksPin.QUIET if absent else "the new release no longer has it"
         if old is None:
             return "the old release has no such template to compare with"
-        path = os.path.join(root, dest)
+        if absent:
+            return CommitChecksPin.QUIET
         if os.path.islink(path):
             return "%s is a symlink" % dest
         if not os.path.isfile(path):
-            return "%s is missing" % dest
+            return "%s is not a file" % dest
         if gitutil.run(["ls-files", "--error-unmatch", "--", dest], root, ok=(0, 1)).returncode != 0:
             return "%s is not tracked" % dest
         with open(path, "rb") as fh:
@@ -347,7 +355,7 @@ class CommitChecksPin(PinType):
                 why = self._workflow_copy(root, target, old_commit, rel, dest, files)
                 if why is None:
                     notes.append("copied %s to %s" % (rel, dest))
-                else:
+                elif why != self.QUIET:
                     notes.append("%s changed since %s; not copied (%s); copy by hand" % (rel, old_tag, why))
             if by_hand:
                 notes.append("templates changed since %s; copy by hand: %s" % (old_tag, ", ".join(by_hand)))

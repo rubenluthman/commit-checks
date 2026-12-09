@@ -266,7 +266,7 @@ class TestRollOut(RollOutBase):
         self.assertEqual(git(root, "status", "--porcelain"), "")
         self.assertEqual(sorted(git(root, "show", "--name-only", "--format=", "HEAD").splitlines()),
                          [".commit-checks.json", "scripts/commit-checks"])
-        self.assertIn("templates/workflows/ci.yml changed since v1.0.0; not copied (.github/workflows/ci.yml is missing)", proc.stdout)
+        self.assertNotIn("templates/workflows/ci.yml", proc.stdout)
         self.assertFalse(os.path.exists(os.path.join(root, ".github")))
 
     def test_loader_left_alone_when_template_is_the_same(self):
@@ -677,12 +677,54 @@ class TestWorkflowTemplateCopy(RollOutBase):
         self.assertEqual(read(os.path.join(root, self.DEST)), "name: mine\n")
         self.assertIn("not copied (%s differs from the old template)" % self.DEST, proc.stdout)
 
-    def test_a_missing_copy_is_reported(self):
+    def test_a_missing_copy_gets_no_note(self):
         root = self.consumer(None)
+        head = self.head(root)
         proc = self.roll("v1.1.0", "--apply")
         self.assertPasses(proc)
-        self.assertFalse(os.path.exists(os.path.join(root, self.DEST)))
-        self.assertIn("not copied (%s is missing)" % self.DEST, proc.stdout)
+        self.assertFalse(os.path.exists(os.path.join(root, ".github")))
+        self.assertNotIn("templates/workflows/ci.yml", proc.stdout)
+        self.assertEqual(git(root, "show", "--name-only", "--format=", "HEAD").splitlines().count(self.DEST), 0)
+        self.assertNotEqual(self.head(root), head)
+
+    def test_the_dry_run_gives_a_missing_copy_no_note(self):
+        root = self.consumer(None)
+        head = self.head(root)
+        proc = self.roll("v1.1.0")
+        self.assertPasses(proc)
+        self.assertNotIn("templates/workflows/ci.yml", proc.stdout)
+        self.assertUntouched(root, head)
+
+    def test_a_template_new_in_the_release_is_noted_even_without_a_copy(self):
+        root = self.consumer(None)
+        write(os.path.join(self.pkg, "templates/workflows/docs.yml"), "name: docs\n")
+        git(self.pkg, "add", "-A")
+        git(self.pkg, "commit", "-q", "-m", "release three")
+        git(self.pkg, "tag", "-a", "v1.2.0", "-m", "v1.2.0")
+        git(self.pkg, "push", "-q", "origin", "main", "--tags")
+        proc = self.roll("v1.2.0", "--apply")
+        self.assertPasses(proc)
+        self.assertIn("templates/workflows/docs.yml changed since v1.0.0; not copied (the old release has no such template", proc.stdout)
+        self.assertNotIn("templates/workflows/ci.yml", proc.stdout)
+
+    def test_an_untracked_copy_is_reported(self):
+        root = self.consumer(None)
+        write(os.path.join(root, ".gitignore"), ".github/\n")  # untracked but ignored, so the tree stays clean
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: ignore")
+        git(root, "push", "-q", "origin", "main")
+        write(os.path.join(root, self.DEST), "name: one\n")
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertEqual(read(os.path.join(root, self.DEST)), "name: one\n")
+        self.assertIn("not copied (%s is not tracked)" % self.DEST, proc.stdout)
+
+    def test_a_directory_at_the_path_is_reported(self):
+        root = self.consumer(None)
+        os.makedirs(os.path.join(root, self.DEST))
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertIn("not copied (%s is not a file)" % self.DEST, proc.stdout)
 
     def test_a_symlinked_copy_is_left_untouched_and_reported(self):
         root = self.consumer(link=True)

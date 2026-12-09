@@ -2,6 +2,8 @@
 
 ## [0.7.18] - Unreleased
 
+- `roll-out` no longer notes a changed workflow template for a repository that has no copy of that workflow.
+
 ## [0.7.17] - 2026-12-09
 
 - The pinned actions run on Node.js 24: `actions/checkout` v7.0.1 and `actions/setup-python` v7.1.0. `roll-out` copies a changed `templates/workflows/*` file into the consumer's `.github/workflows/` in the pin commit when the consumer's copy matches the old release's template exactly, and otherwise reports it with the reason (missing, edited or a symlink). Hooks and `install-hooks.sh` stay report-only.
