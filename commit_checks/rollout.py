@@ -326,6 +326,10 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
         for _t, _g, pin in planned:
             if pin.status not in ("blocked", "current", "local", "manual", "range", "update"):
                 raise CheckError("pin type returned an unknown status")
+        for _t, _g, pin in planned:
+            if pin.status == "update" and pin.linked(root):  # a replace would turn the link into a plain file
+                pin.status = "blocked"
+                pin.detail = "%s is a symlink; not edited" % ", ".join(pin.linked(root))
         updates = [x for x in planned if x[2].status in ("update", "blocked")]
         if not updates:
             if any(x[2].status == "manual" for x in planned):

@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import gitutil
 from .errors import CheckError
-from .pins import Pin, Reading, Target, form
+from .pins import Pin, Reading, Target, _replace_file, form
 from .pins_swift import LOCAL_REQ, SwiftPackagePin, _is_exact, _read, _read_tracked, _version
 
 NPM_PACKAGE = "@judarn/ui"
@@ -69,8 +69,7 @@ class NpmPin(Pin):
         self.version = version
 
     def write(self, root: str) -> None:
-        with open(os.path.join(root, "package.json"), "wb") as fh:
-            fh.write(self.files["package.json"])
+        _replace_file(os.path.join(root, "package.json"), self.files["package.json"])
         if self.LOCK in self.files:
             cmd = ["npm", "install", "--package-lock-only", "--save-exact", "--ignore-scripts", "%s@%s" % (self.package, self.version)]
             proc = subprocess.run(cmd, cwd=root, capture_output=True, timeout=NPM_TIMEOUT)

@@ -11,6 +11,7 @@ import time
 from unittest import mock
 
 from commit_checks import rollout
+from commit_checks.pins import Pin
 from support import Base, env_for
 
 LOADER_V1 = "#!/usr/bin/env python3\n# loader one\n"
@@ -627,6 +628,44 @@ class TestHouseStyle(RollOutBase):
     def test_no_house_style_clone_is_an_error(self):
         self.make_consumer("alpha", vale="v0.3.4", checks=False)
         self.assertErrors(self.roll(None, pins={"house-style": "v0.3.6"}, env={"HOUSE_STYLE_PATH": os.path.join(self.tmp, "none")}))
+
+
+class TestPinFilesAreReplaced(RollOutBase):
+    CHECK = ""
+
+    def test_a_handle_opened_before_the_write_still_reads_the_old_bytes(self):
+        folder = tempfile.mkdtemp(dir=self.tmp)
+        path = os.path.join(folder, "scripts-eval.sh")
+        write(path, "old bytes\n")
+        with open(path, "rb") as running:
+            Pin("update", "v1", {"scripts-eval.sh": b"new bytes\n"}).write(folder)
+            self.assertEqual(running.read(), b"old bytes\n")
+        self.assertEqual(read(path), "new bytes\n")
+
+    def test_the_file_keeps_its_mode(self):
+        folder = tempfile.mkdtemp(dir=self.tmp)
+        path = os.path.join(folder, "tool.sh")
+        write(path, "old\n")
+        os.chmod(path, 0o750)
+        Pin("update", "v1", {"tool.sh": b"new\n"}).write(folder)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o750)
+        self.assertEqual(read(path), "new\n")
+        self.assertEqual(os.listdir(folder), ["tool.sh"])
+
+    def test_a_symlinked_pin_file_blocks_the_pin_and_leaves_the_link_alone(self):
+        root = self.make_consumer("alpha", checks=False, packages=["house-style"])
+        write(os.path.join(root, "real.ini"), VALE % "v0.3.4")
+        os.symlink("real.ini", os.path.join(root, ".vale.ini"))
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: link vale")
+        git(root, "push", "-q", "origin", "main")
+        head = self.head(root)
+        proc = self.roll(None, "--apply", pins={"house-style": "v0.3.6"})
+        self.assertBlocks(proc)
+        self.assertIn(".vale.ini is a symlink; not edited", proc.stdout)
+        self.assertEqual(os.readlink(os.path.join(root, ".vale.ini")), "real.ini")
+        self.assertEqual(read(os.path.join(root, "real.ini")), VALE % "v0.3.4")
+        self.assertUntouched(root, head)
 
 
 class TestSeveralPins(RollOutBase):

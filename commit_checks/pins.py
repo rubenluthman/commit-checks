@@ -70,12 +70,11 @@ class Pin:
 
     def write(self, root: str) -> None:
         for rel, data in sorted(self.files.items()):
-            path = os.path.join(root, rel)
-            if rel == VERIFY_SCRIPT:
-                _replace_file(path, data)  # a run of the script that is going on keeps reading the old file
-                continue
-            with open(path, "wb") as fh:
-                fh.write(data)
+            _replace_file(os.path.join(root, rel), data)  # a run of a script that is going on keeps reading the old file
+
+    def linked(self, root: str) -> List[str]:
+        """The files this pin edits that are symlinks. A replace would turn a link into a plain file, so such a pin is blocked."""
+        return [rel for rel in sorted(self.files) if os.path.islink(os.path.join(root, rel))]
 
     def install_command(self) -> Optional[List[str]]:
         """A command that makes the consumer's installed packages match the edited files, run in the consumer before

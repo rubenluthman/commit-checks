@@ -751,6 +751,9 @@ class CombinedPin(Pin):
             if part.status == "update":
                 part.write(root)
 
+    def linked(self, root: str) -> List[str]:
+        return sorted({rel for p in self.parts if p.status == "update" for rel in p.linked(root)})
+
     def install_command(self) -> Optional[List[str]]:
         return next((c for p in self.parts if p.status == "update" for c in [p.install_command()] if c), None)
 
