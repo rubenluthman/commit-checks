@@ -2,6 +2,8 @@
 
 ## [0.7.17] - Unreleased
 
+- The pinned actions move to releases that run on Node.js 24: `actions/checkout` v7.0.1 in `.github/workflows/ci.yml` and `templates/workflows/commit-checks.yml`, `actions/setup-python` v7.1.0 in `ci.yml`. Consumers that carry `templates/workflows/commit-checks.yml` get the new checkout pin; `roll-out` reports the change.
+
 ## [0.7.16] - 2026-12-08
 
 - The `versions` check reads the `release.also` sources too, so a lock file whose version disagrees with `release.source` fails on every commit, not only in `open` and `release`; an `allow` entry now silences every one of its findings.
