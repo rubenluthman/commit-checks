@@ -55,13 +55,7 @@ def _config(root: str):
     conf = settings.load(root).data.get("release")
     sources = release.version_sources(conf)
     build = conf.get("build")
-    if build is not None and (not isinstance(build, dict) or not isinstance(build.get("path"), str) or not build["path"]):
-        raise CheckError("release.build needs a type and a path")
-    if build:
-        release.check_pattern(build)
     changelog = conf.get("changelog", "CHANGELOG.md")
-    if not isinstance(changelog, str) or not changelog:
-        raise CheckError("release.changelog must be a path")
     return conf, sources, changelog
 
 
@@ -244,9 +238,9 @@ def open_main(argv: List[str], cwd: str) -> int:
     if flags["--dry-run"]:
         sys_out("would open %s (from %s%s) in: %s\ncommit: %s" % (target, current, build_note, ", ".join(changed), subject))
         return 0
-    for p in changed:
-        _write(root, p, new_texts[p])
     try:
+        for p in changed:
+            _write(root, p, new_texts[p])
         gitutil.run(["add", "--"] + changed, root)
         gitutil.run(["commit", "-q", "-m", subject, "--"] + changed, root, timeout=PUSH_TIMEOUT)
     except (CheckError, OSError, subprocess.SubprocessError):
@@ -324,7 +318,7 @@ def release_main(argv: List[str], cwd: str) -> int:
     today = datetime.date.today().isoformat()
     dated = texts[changelog][:first.start()] + "## [%s] - %s" % (first.group(1), today) + texts[changelog][first.end():]
     if flags["--dry-run"]:
-        sys_out("would release %s: date the heading %s, verify, commit %r, tag %s, push %s and the tag" % (version, today, subject, tag, BRANCH))
+        sys_out("would release %s: verify, date the heading %s, commit %r, tag %s, push %s and the tag" % (version, today, subject, tag, BRANCH))
         return 0
     # Verify the clean tree, before the heading is dated: with only the changelog changed, a script that skips its
     # tests for docs-only changes would skip them here. The release commit's own hooks check the dated heading.

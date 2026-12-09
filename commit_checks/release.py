@@ -61,18 +61,32 @@ def check_pattern(source) -> None:
 
 
 def version_sources(conf) -> List[dict]:
-    """`release.source` followed by the `release.also` sources, validated."""
-    if not isinstance(conf, dict) or not isinstance(conf.get("source"), dict) or not conf["source"].get("path"):
+    """`release.source` followed by the `release.also` sources. Validates the whole `release` block, so a malformed
+    value is a `CheckError` that names the setting, never a traceback."""
+    if not isinstance(conf, dict) or not isinstance(conf.get("source"), dict) or "path" not in conf["source"]:
         raise CheckError("this repository has no release.source in .commit-checks.json")
+    if not isinstance(conf["source"]["path"], str) or not conf["source"]["path"]:
+        raise CheckError("release.source needs a path that is a non-empty string")
     also = conf.get("also", [])
     if not isinstance(also, list):
         raise CheckError("release.also must be a list")
     sources = [conf["source"]] + also
-    for s in sources:
+    for s in sources[1:]:
         if not isinstance(s, dict) or not isinstance(s.get("path"), str) or not s["path"]:
             raise CheckError("every release.also entry needs a type and a path")
     for s in sources:
         check_pattern(s)
+    build = conf.get("build")
+    if build is not None:
+        if not isinstance(build, dict) or not isinstance(build.get("path"), str) or not build["path"]:
+            raise CheckError("release.build must be an object with a type and a path that is a non-empty string")
+        check_pattern(build)
+    changelog = conf.get("changelog", "CHANGELOG.md")
+    if not isinstance(changelog, str) or not changelog:
+        raise CheckError("release.changelog must be a non-empty string path")
+    code = conf.get("code", ["*"])
+    if not isinstance(code, list) or not all(isinstance(g, str) for g in code):
+        raise CheckError("release.code must be a list of strings")
     return sources
 
 

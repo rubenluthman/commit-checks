@@ -145,6 +145,28 @@ class OpenTests(OpenReleaseBase):
         self.assertEqual(json.loads(self.read(r, "package.json"))["version"], "0.2.3")
         self.assertIn("## [Unreleased]", self.read(r, "CHANGELOG.md"))
 
+    def test_a_later_write_that_fails_puts_every_file_back(self):
+        r = self.npm_repo()
+        os.chmod(r.path("CHANGELOG.md"), 0o444)
+        self.assertErrors(r.run("open"))
+        os.chmod(r.path("CHANGELOG.md"), 0o644)
+        self.assertEqual(r.git("status", "--porcelain").stdout, "")
+        self.assertEqual(json.loads(self.read(r, "package.json"))["version"], "0.2.3")
+        self.assertEqual(json.loads(self.read(r, "package-lock.json"))["version"], "0.2.3")
+
+    def test_settings_errors_name_the_setting(self):
+        src = {"type": "package-json", "path": "package.json"}
+        cases = [({"source": src, "build": True}, "release.build"),
+                 ({"source": src, "build": {"type": "xcode-build"}}, "release.build"),
+                 ({"source": src, "changelog": 3}, "release.changelog"),
+                 ({"source": src, "code": [1]}, "release.code"),
+                 ({"source": {"type": "package-json", "path": 123}}, "release.source")]
+        for release, name in cases:
+            with self.subTest(release=release):
+                r = self.setup_repo(release, {"package.json": self.pkg()})
+                self.assertErrors(r.run("open"), name)
+                self.assertErrors(r.run("release"), name)
+
     def test_any_json_indentation(self):
         for indent in ("\t", 4):
             with self.subTest(indent=indent):
@@ -328,5 +350,6 @@ class ReleaseTests(OpenReleaseBase):
         proc = r.run("release", "--dry-run")
         self.assertPasses(proc)
         self.assertIn("would release 0.2.4", proc.stdout)
+        self.assertLess(proc.stdout.index("verify"), proc.stdout.index("date the heading"))
         self.assertEqual(r.git("status", "--porcelain").stdout, "")
         self.assertEqual(r.git("tag", "-l").stdout, "")

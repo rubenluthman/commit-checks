@@ -27,7 +27,7 @@ USAGE = """usage: commit-checks MODE
                         open the next version (next patch, or the one given): set the version files named in
                         `release` and rename the changelog's Unreleased heading, in one `chore(release): open X.Y.Z` commit
   release [-m SUBJECT] [--owner-agreed] [--dry-run]
-                        release the open version: check the tree and origin, date the heading, run scripts/verify_commit.sh,
+                        release the open version: check the tree and origin, run scripts/verify_commit.sh, date the heading,
                         commit, tag (message = subject), push main then the tag, and confirm the remote tag is HEAD
   docs-only             exit 0 when every changed file is docs (a script may skip its build and tests),
                         1 when code changed or it cannot tell, 2 when it could not run

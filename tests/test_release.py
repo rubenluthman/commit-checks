@@ -37,6 +37,32 @@ class VersionTests(Base):
         r.stage("package.json", json.dumps({"version": "1.2.3"}))
         self.assertBlocks(r.run("verify"), "CHANGELOG is missing")
 
+    def test_malformed_release_settings_exit_2_and_name_the_setting(self):
+        src = {"type": "package-json", "path": "package.json"}
+        cases = [({"source": src, "build": True}, "release.build"),
+                 ({"source": src, "build": {"type": "xcode-build"}}, "release.build"),
+                 ({"source": src, "build": {"type": "xcode-build", "path": 5}}, "release.build"),
+                 ({"source": src, "changelog": 3}, "release.changelog"),
+                 ({"source": src, "changelog": ""}, "release.changelog"),
+                 ({"source": src, "code": "*.swift"}, "release.code"),
+                 ({"source": src, "code": ["*.swift", 1]}, "release.code"),
+                 ({"source": {"type": "package-json", "path": 123}}, "release.source")]
+        for release, name in cases:
+            with self.subTest(release=release):
+                r = self.proj(src)
+                r.settings(release=release)
+                r.stage("package.json", json.dumps({"version": "1.2.3"}))
+                proc = r.run("verify")
+                self.assertErrors(proc, name)
+                self.assertNotIn("Traceback", proc.stderr)
+
+    def test_well_formed_release_settings_pass(self):
+        r = self.proj({"type": "package-json", "path": "package.json"})
+        r.settings(release={"source": {"type": "package-json", "path": "package.json"}, "changelog": "CHANGELOG.md",
+                            "code": ["*.json"], "build": {"type": "regex", "path": "package.json", "pattern": "(1)\\.2"}})
+        r.stage("package.json", json.dumps({"version": "1.2.3"}))
+        self.assertNotIn("release.", r.run("verify").stderr)
+
     def test_untracked_or_unreadable_sources_are_errors(self):
         r = self.proj({"type": "package-json", "path": "package.json"})
         self.assertErrors(r.run("verify"), "not tracked")
