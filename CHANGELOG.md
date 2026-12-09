@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.18] - Unreleased
+## [0.7.18] - 2026-12-09
 
 - `roll-out` no longer notes a changed workflow template for a repository that has no copy of that workflow.
 
