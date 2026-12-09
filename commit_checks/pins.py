@@ -26,6 +26,8 @@ TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 LOADER_TEMPLATE = "templates/loader.py"
 LOADER_FILE = "scripts/commit-checks"
+WORKFLOW_TEMPLATES = "templates/workflows/"
+WORKFLOW_DIR = ".github/workflows/"
 TEMPLATE_PATHS = ["templates/githooks", "templates/install-hooks.sh", "templates/workflows"]
 
 
@@ -40,6 +42,11 @@ class Target:
 
     def read(self, path: str) -> bytes:
         return gitutil.run(["show", "%s:%s" % (self.commit, path)], self.repo).stdout
+
+    def read_at(self, commit: str, path: str) -> Optional[bytes]:
+        """The file as `commit` holds it, or None when it has none there."""
+        proc = gitutil.run(["show", "%s:%s" % (commit, path)], self.repo, ok=(0, 128))
+        return proc.stdout if proc.returncode == 0 else None
 
     def has_check(self, name: str) -> bool:
         """Whether this release registers the check `name`. An older release does not, so nothing is prepared for it."""
@@ -281,6 +288,28 @@ class CommitChecksPin(PinType):
         repo = self.package_repo()
         return Target(self.name, tag, _verified_tag(repo, tag), repo)
 
+    @staticmethod
+    def _workflow_copy(root: str, target: Target, old_commit: str, rel: str, dest: str, files: Dict[str, bytes]) -> Optional[str]:
+        """Plan the copy of one changed workflow template into `files`. None when it is planned, else why it is not."""
+        new = target.read_at(target.commit, rel)
+        old = target.read_at(old_commit, rel)
+        if new is None:
+            return "the new release no longer has it"
+        if old is None:
+            return "the old release has no such template to compare with"
+        path = os.path.join(root, dest)
+        if os.path.islink(path):
+            return "%s is a symlink" % dest
+        if not os.path.isfile(path):
+            return "%s is missing" % dest
+        if gitutil.run(["ls-files", "--error-unmatch", "--", dest], root, ok=(0, 1)).returncode != 0:
+            return "%s is not tracked" % dest
+        with open(path, "rb") as fh:
+            if fh.read() != old:
+                return "%s differs from the old template" % dest
+        files[dest] = new
+        return None
+
     def inspect(self, root: str, target: Target, entry: Optional[dict] = None) -> Pin:
         settings_path = os.path.join(root, self.SETTINGS)
         data = _read_json(settings_path)
@@ -308,8 +337,20 @@ class CommitChecksPin(PinType):
         changed = target.changed(old_commit, TEMPLATE_PATHS)
         if changed is None:
             notes.append("old release %s is not in the package clone; could not compare templates" % old_tag)
-        elif changed:
-            notes.append("templates changed since %s; copy by hand: %s" % (old_tag, ", ".join(changed)))
+        else:
+            by_hand = []
+            for rel in changed:
+                if not rel.startswith(WORKFLOW_TEMPLATES):
+                    by_hand.append(rel)
+                    continue
+                dest = WORKFLOW_DIR + rel[len(WORKFLOW_TEMPLATES):]
+                why = self._workflow_copy(root, target, old_commit, rel, dest, files)
+                if why is None:
+                    notes.append("copied %s to %s" % (rel, dest))
+                else:
+                    notes.append("%s changed since %s; not copied (%s); copy by hand" % (rel, old_tag, why))
+            if by_hand:
+                notes.append("templates changed since %s; copy by hand: %s" % (old_tag, ", ".join(by_hand)))
         script = _wrapped_script(root, data) if target.has_check("verify-script") else None
         if script is not None:
             files[VERIFY_SCRIPT] = script

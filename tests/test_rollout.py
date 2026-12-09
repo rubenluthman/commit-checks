@@ -266,7 +266,7 @@ class TestRollOut(RollOutBase):
         self.assertEqual(git(root, "status", "--porcelain"), "")
         self.assertEqual(sorted(git(root, "show", "--name-only", "--format=", "HEAD").splitlines()),
                          [".commit-checks.json", "scripts/commit-checks"])
-        self.assertIn("templates/workflows/ci.yml", proc.stdout)  # reported, never copied
+        self.assertIn("templates/workflows/ci.yml changed since v1.0.0; not copied (.github/workflows/ci.yml is missing)", proc.stdout)
         self.assertFalse(os.path.exists(os.path.join(root, ".github")))
 
     def test_loader_left_alone_when_template_is_the_same(self):
@@ -628,6 +628,69 @@ class TestHouseStyle(RollOutBase):
     def test_no_house_style_clone_is_an_error(self):
         self.make_consumer("alpha", vale="v0.3.4", checks=False)
         self.assertErrors(self.roll(None, pins={"house-style": "v0.3.6"}, env={"HOUSE_STYLE_PATH": os.path.join(self.tmp, "none")}))
+
+
+class TestWorkflowTemplateCopy(RollOutBase):
+    CHECK = ""
+    DEST = ".github/workflows/ci.yml"
+
+    def consumer(self, text="name: one\n", link=False):
+        root = self.make_consumer("alpha")
+        path = os.path.join(root, self.DEST)
+        if link:
+            write(os.path.join(root, "elsewhere.yml"), text)
+            os.makedirs(os.path.dirname(path))
+            os.symlink("../../elsewhere.yml", path)
+        elif text is not None:
+            write(path, text)
+        if text is not None:
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "chore: workflow")
+            git(root, "push", "-q", "origin", "main")
+        return root
+
+    def test_an_unchanged_copy_is_replaced_in_the_pin_commit(self):
+        root = self.consumer()
+        os.chmod(os.path.join(root, self.DEST), 0o755)
+        git(root, "commit", "-q", "-a", "-m", "chore: mode")
+        git(root, "push", "-q", "origin", "main")
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertEqual(read(os.path.join(root, self.DEST)), "name: two\n")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, self.DEST)).st_mode), 0o755)
+        self.assertEqual(sorted(git(root, "show", "--name-only", "--format=", "HEAD").splitlines()),
+                         [".commit-checks.json", self.DEST, "scripts/commit-checks"])
+        self.assertIn("copied templates/workflows/ci.yml to " + self.DEST, proc.stdout)
+
+    def test_the_dry_run_shows_the_copy(self):
+        root = self.consumer()
+        head = self.head(root)
+        proc = self.roll("v1.1.0")
+        self.assertPasses(proc)
+        self.assertIn(self.DEST, proc.stdout)
+        self.assertUntouched(root, head)
+
+    def test_an_edited_copy_is_left_alone_and_reported(self):
+        root = self.consumer("name: mine\n")
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertEqual(read(os.path.join(root, self.DEST)), "name: mine\n")
+        self.assertIn("not copied (%s differs from the old template)" % self.DEST, proc.stdout)
+
+    def test_a_missing_copy_is_reported(self):
+        root = self.consumer(None)
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertFalse(os.path.exists(os.path.join(root, self.DEST)))
+        self.assertIn("not copied (%s is missing)" % self.DEST, proc.stdout)
+
+    def test_a_symlinked_copy_is_left_untouched_and_reported(self):
+        root = self.consumer(link=True)
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertEqual(os.readlink(os.path.join(root, self.DEST)), "../../elsewhere.yml")
+        self.assertEqual(read(os.path.join(root, "elsewhere.yml")), "name: one\n")
+        self.assertIn("not copied (%s is a symlink)" % self.DEST, proc.stdout)
 
 
 class TestPinFilesAreReplaced(RollOutBase):
