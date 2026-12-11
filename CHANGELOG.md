@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.19] - Unreleased
+## [0.7.19] - 2026-12-11
 
 - The `vale` check needs Vale 3.30.0 or later (`brew upgrade vale`). An older one fails, except locally in a repository with a `CONTRIBUTING.md`, where it is a notice and a skip.
 - The `vale` check fails on any Vale warning, such as a style rule skipped because it does not compile, except the notice that a grammar is not installed.
