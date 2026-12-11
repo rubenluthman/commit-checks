@@ -1,6 +1,8 @@
 # Roadmap
 
-## Active
+## Active for consumers
+
+## Active in the package
 
 ## Waiting
 
