@@ -7,17 +7,44 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import List
+from typing import List, Tuple
 
 from . import gitutil
 from .errors import CheckError, Finding
 
 LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):\d+:(?P<rule>[^:]+):(?P<msg>.*)$")
+VALE_VERSION = "3.30.0"  # the oldest release accepted; the workflows install exactly this one
+VERSION_LINE = re.compile(r"vale version (\d+)\.(\d+)\.(\d+)")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+GRAMMAR_NOTICE = re.compile(r'^W101 grammar "[^"]+" is not installed')
+_versions = {}
 
 
 def _timeout() -> int:
     from .engine import timeout_seconds
     return timeout_seconds()
+
+
+def _version(exe: str) -> Tuple[int, ...]:
+    if exe not in _versions:
+        try:
+            proc = subprocess.run([exe, "--version"], capture_output=True, timeout=_timeout(), env=gitutil.clean_env())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CheckError("vale would not report its version: %s" % exc)
+        found = proc.stdout.decode("utf-8", "replace").strip()
+        match = VERSION_LINE.fullmatch(found)
+        if proc.returncode != 0 or not match:
+            raise CheckError("vale would not report its version (exit %d): %r" % (proc.returncode, found[:40]))
+        _versions[exe] = tuple(int(n) for n in match.groups())
+    return _versions[exe]
+
+
+def _refuse_warnings(stderr: bytes) -> None:
+    """Vale skips a rule it cannot run and only warns, so any warning but the grammar notice is an error."""
+    for row in stderr.decode("utf-8", "replace").splitlines():
+        text = ANSI.sub("", row).strip()
+        if text and not GRAMMAR_NOTICE.match(text):
+            raise CheckError("vale warned: %s" % text[:200])
 
 
 def check_vale(ctx) -> List[Finding]:
@@ -38,6 +65,13 @@ def check_vale(ctx) -> List[Finding]:
             sys.stderr.write("NOTICE: vale is not installed: skipping the house style check, which CI runs (brew install vale)\n")
             return []
         raise CheckError("vale is not installed (brew install vale)")
+    found = _version(exe)
+    if found < tuple(int(n) for n in VALE_VERSION.split(".")):
+        old = "vale %s is older than %s" % (".".join(str(n) for n in found), VALE_VERSION)
+        if "CONTRIBUTING.md" in tracked and not os.environ.get("CI"):
+            sys.stderr.write("NOTICE: %s: skipping the house style check, which CI runs (brew upgrade vale)\n" % old)
+            return []
+        raise CheckError("%s (brew upgrade vale)" % old)
     styles = os.path.join(ctx.root, ".vale", "styles", "HouseStyle")
     pin_file = os.path.join(styles, ".pin")
     have = ""
@@ -67,6 +101,7 @@ def check_vale(ctx) -> List[Finding]:
             raise CheckError("vale failed: %s" % exc)
         if proc.returncode not in (0, 1):
             raise CheckError("vale failed (exit %d): %s" % (proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:200]))
+        _refuse_warnings(proc.stderr)
         text = proc.stdout.decode("utf-8", "replace")
         for row in text.splitlines():
             m = LINE.match(row)

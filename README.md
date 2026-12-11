@@ -22,7 +22,7 @@ The point of the package is that a check never quietly passes. A missing tool, t
 | links | Relative Markdown links that do not point at a tracked file or folder, with exact case |
 | decision records | `docs/adr/` records and their index that break the format (title, `Status: Active · Date` line, four headings, no em dash); `Retired` fails, because a record that no longer applies is deleted |
 | decision record citations | In a repository with `docs/adr/`, an `ADR-NNNN` in any tracked text file (except `CHANGELOG.md`) with no record of that number. Cite another repository's record in words (`handbook decision record 0019`), or cover the line with an `allow` entry for `adr-cites` |
-| house style | Vale alerts, with the pinned style package synced when its pin changes |
+| house style | Vale alerts and warnings (all but a missing-grammar notice) from Vale 3.30.0 or later, with the pinned style package synced when its pin changes |
 | versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
 | release tags | Lightweight release tags |
 | commit messages | Subjects that are not Conventional Commits |
@@ -42,7 +42,7 @@ What is scanned:
 - On push: every pushed commit that no remote has yet, so a secret added and removed again before the push is still found. Commits already on any remote are skipped: they were checked, or accepted, when they got there. A fork that merges its upstream is checked only on its own commits.
 - In `verify` and CI: an exact copy of the staged snapshot, exported to a temporary folder. A secret that was staged and then deleted on disk is found; a secret that only sits in a removed line is not.
 
-Requirements: `git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that ships with macOS works). Nothing else.
+Requirements: `git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that ships with macOS works). A repository with a `.vale.ini` that loads a shared style package also needs Vale 3.30.0 or later. Nothing else.
 
 ## The verify script runs from a function
 
@@ -92,7 +92,7 @@ Add an entry to `allow` with a rule (a gitleaks rule ID, or a check name such as
 - `binary_allow`: a list of path globs (the whole repository-relative path; `*` also crosses `/`) for the binary-media check, for example `["static/*.png"]`. An empty list turns the check on with nothing allowed. Without the key the check is off.
 - `links_exclude`: path patterns the link check skips.
 - `adr_exempt`: record numbers that keep an old format and skip the heading check.
-- `vale`: `{"globs": ["*.md"], "exclude": []}` picks the files Vale checks. The check runs only when the repository has a `.vale.ini`. A repository with a `CONTRIBUTING.md` gets a notice instead of a failure when Vale is missing locally; CI always fails.
+- `vale`: `{"globs": ["*.md"], "exclude": []}` picks the files Vale checks. The check runs only when the repository has a `.vale.ini`. The check needs Vale 3.30.0 or later. A repository with a `CONTRIBUTING.md` gets a notice instead of a failure when Vale is missing or older locally; CI always fails.
 - `annotated_tags_from`: a version such as `0.1.10`; release tags below it may stay lightweight. `pre-push` applies the same rule to release tags being pushed, so a lightweight one is stopped before it reaches the remote.
 - `conventional_commits`: `false` turns the subject check off. `subject_max`: a number limits the subject length.
 

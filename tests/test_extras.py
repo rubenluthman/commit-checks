@@ -3,10 +3,15 @@ import os
 import shutil
 import stat
 import tarfile
+import subprocess
 import tempfile
 import zipfile
+from unittest import mock
 
 from support import Base, GITLEAKS, fake_keys, fake_gitleaks_dir, path_with
+
+from commit_checks import vale
+from commit_checks.errors import CheckError
 
 KEYS = fake_keys()
 STYLE_RULE = "extends: existence\nmessage: \"Avoid '%s'.\"\nlevel: error\nignorecase: true\ntokens:\n  - foo" + "bar\n"
@@ -55,16 +60,26 @@ class ValeTests(Base):
         r.settings(vale={"globs": ["*.md", "*.txt"], "exclude": ["docs/*"]})
         self.assertBlocks(r.run("verify"), "a.txt")
 
-    def _with_fake_vale(self, r, body, env=None):
+    def _with_fake_vale(self, r, body, env=None, version="3.30.0", answer=None):
         d = fake_gitleaks_dir(None)
         self.addCleanup(shutil.rmtree, d, True)
         os.symlink(GITLEAKS, os.path.join(d, "gitleaks"))
         if body is not None:
             p = os.path.join(d, "vale")
             with open(p, "w") as fh:
-                fh.write("#!/bin/sh\n" + body + "\n")
+                answer = answer or 'echo "vale version %s"' % version
+                fh.write('#!/bin/sh\nif [ "$1" = --version ]; then %s; exit; fi\n%s\n' % (answer, body))
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         return r.run("verify", path=path_with(d), env=env)
+
+    def _contributing_repo(self):
+        r = vale_repo(self)
+        r.stage("CONTRIBUTING.md", "Contribute.\n")
+        for hook in ("pre-commit", "commit-msg", "pre-push"):  # local runs also check the hooks
+            r.write(".githooks/" + hook, "#!/bin/sh\n# commit-checks\n")
+            os.chmod(r.path(".githooks/" + hook), 0o755)
+        r.git("config", "core.hooksPath", ".githooks")
+        return r
 
     def test_vale_missing_is_an_error(self):
         r = vale_repo(self)
@@ -72,12 +87,7 @@ class ValeTests(Base):
         self.assertErrors(self._with_fake_vale(r, None), "vale is not installed")
 
     def test_vale_missing_with_contributing_is_a_notice_locally_and_an_error_in_ci(self):
-        r = vale_repo(self)
-        r.stage("CONTRIBUTING.md", "Contribute.\n")
-        for hook in ("pre-commit", "commit-msg", "pre-push"):  # local runs also check the hooks
-            r.write(".githooks/" + hook, "#!/bin/sh\n# commit-checks\n")
-            os.chmod(r.path(".githooks/" + hook), 0o755)
-        r.git("config", "core.hooksPath", ".githooks")
+        r = self._contributing_repo()
         proc = self._with_fake_vale(r, None, env={"CI": ""})
         self.assertPasses(proc)
         self.assertIn("NOTICE", proc.stderr)
@@ -98,6 +108,58 @@ class ValeTests(Base):
         r = vale_repo(self)
         r.stage("a.md", "fine\n")
         self.assertErrors(self._with_fake_vale(r, "echo nonsense; exit 1"), "no readable alerts")
+
+    def test_an_older_vale_is_an_error(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        # 3.4.0 sorts after 3.30.0 as text, so a string comparison would accept it.
+        self.assertErrors(self._with_fake_vale(r, "exit 0", version="3.4.0"),
+                          "vale 3.4.0 is older than 3.30.0 (brew upgrade vale)")
+
+    def test_an_older_vale_with_contributing_is_a_notice_locally_and_an_error_in_ci(self):
+        r = self._contributing_repo()
+        proc = self._with_fake_vale(r, "exit 2", env={"CI": ""}, version="3.26.0")  # exit 2: the lint must not run
+        self.assertPasses(proc)
+        self.assertIn("NOTICE: vale 3.26.0 is older than 3.30.0", proc.stderr)
+        self.assertErrors(self._with_fake_vale(r, "exit 0", env={"CI": "1"}, version="3.26.0"), "is older than 3.30.0")
+
+    def test_an_unreadable_version_is_an_error_even_with_contributing(self):
+        r = self._contributing_repo()
+        for answer in ("echo nonsense", "echo vale version 3.30", "echo vale version 3.30.0-rc1",
+                       "echo vale version 3.30.0; false"):
+            with self.subTest(answer=answer):
+                self.assertErrors(self._with_fake_vale(r, "exit 0", env={"CI": ""}, answer=answer),
+                                  "vale would not report its version")
+
+    def test_a_version_timeout_is_an_error(self):
+        with mock.patch.object(vale.subprocess, "run", side_effect=subprocess.TimeoutExpired("vale", 1)):
+            with self.assertRaisesRegex(CheckError, "would not report its version"):
+                vale._version("/no/such/vale")
+
+    def test_the_same_or_a_newer_vale_passes(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        for version in ("3.30.0", "3.100.0", "4.0.0"):  # 3.100.0 sorts before 3.30.0 as text
+            with self.subTest(version=version):
+                self.assertPasses(self._with_fake_vale(r, "exit 0", version=version))
+
+    def test_a_skipped_rule_warning_is_an_error(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        body = ("echo 'W101 grammar \"c\" is not installed; add it' >&2\n"
+                "echo 'W101 Skipped HouseStyle.Broken, which does not compile " + "a" * 300 + "' >&2")
+        proc = self._with_fake_vale(r, body)
+        self.assertErrors(proc, "vale warned: W101 Skipped HouseStyle.Broken")
+        self.assertNotIn("a" * 200, proc.stderr)  # the quoted line is cut
+
+    def test_a_grammar_notice_passes_with_or_without_color(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        notice = 'grammar "c" is not installed; add \'Grammars = c\' to .vale.ini'
+        for lead in ("W101", "\\033[43mW101\\033[0m"):
+            with self.subTest(lead=lead):
+                body = "printf '%s %%s\\n' \"%s\" >&2" % (lead, notice.replace('"', '\\"'))
+                self.assertPasses(self._with_fake_vale(r, body))
 
 
 def make_tar(path, members, mode="w:gz"):

@@ -2,6 +2,10 @@
 
 ## [0.7.19] - Unreleased
 
+- The `vale` check needs Vale 3.30.0 or later (`brew upgrade vale`). An older one fails, except locally in a repository with a `CONTRIBUTING.md`, where it is a notice and a skip.
+- The `vale` check fails on any Vale warning, such as a style rule skipped because it does not compile, except the notice that a grammar is not installed.
+- The workflow template installs Vale 3.30.0. A changelog with a `## [X.Y.Z] - Unreleased` heading needs house-style v0.3.10 or later, because Vale 3.29.0 and later flag that heading with an older house-style.
+
 ## [0.7.18] - 2026-12-09
 
 - `roll-out` no longer notes a changed workflow template for a repository that has no copy of that workflow.

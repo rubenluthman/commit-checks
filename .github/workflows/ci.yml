@@ -24,19 +24,19 @@ jobs:
             gitleaks: darwin_arm64
             sha: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
             vale: macOS_arm64
-            valesha: a6c3370f53bad93086c6b85f3163676e44e08049d69743afdcc13f3aab5b7482
+            valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
           - os: ubuntu-latest
             python: "3.13"
             gitleaks: linux_x64
             sha: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
             vale: Linux_64-bit
-            valesha: 22aa69a556558e4a9dfc63c17030777383d8d3c48dcdfad655fa98e839d666ed
+            valesha: 7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
           - os: macos-latest
             python: "3.13"
             gitleaks: darwin_arm64
             sha: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
             vale: macOS_arm64
-            valesha: a6c3370f53bad93086c6b85f3163676e44e08049d69743afdcc13f3aab5b7482
+            valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
     name: test (${{ matrix.os }}, ${{ matrix.python }} python)
     runs-on: ${{ matrix.os }}
     steps:
@@ -65,9 +65,9 @@ jobs:
           mkdir -p "$HOME/bin" && mv gitleaks "$HOME/bin/gitleaks"
           echo "$HOME/bin" >> "$GITHUB_PATH"
           rm -f gitleaks.tar.gz gitleaks.sha256
-      - name: Install Vale 3.26.0
+      - name: Install Vale 3.30.0
         run: |
-          curl -sSfL -o vale.tar.gz "https://github.com/vale-cli/vale/releases/download/v3.26.0/vale_3.26.0_${{ matrix.vale }}.tar.gz"
+          curl -sSfL -o vale.tar.gz "https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_${{ matrix.vale }}.tar.gz"
           echo "${{ matrix.valesha }}  vale.tar.gz" > vale.sha256
           shasum -a 256 -c vale.sha256
           tar -xzf vale.tar.gz vale
