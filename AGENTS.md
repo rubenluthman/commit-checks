@@ -8,4 +8,5 @@ Shared commit checks, loaded by other repositories at a pinned release. Python s
 - Verify with `./scripts/verify_commit.sh` (needs `gitleaks` 8.30.1). The suite is heavy: run one heavy job at a time.
 - Tags are immutable and annotated; repositories pin the tag and its commit ID. A change to `templates/loader.py` forces every repository to update its loader, so make it rarely.
 - Releases reach consumers through the shared commit-checks roll-out; never edit a consumer or file an item there.
-- `docs`: the README is the only manual; keep `CHANGELOG.md` and `ROADMAP.md` current.
+- The README says what the package is and how to install it; the manual is `docs/checks.md`, `docs/settings.md` and `docs/commands.md`. Keep them, `CHANGELOG.md` and `ROADMAP.md` current.
+- The canary run replaces every scanner with one that reports nothing and requires that the suite then fails for every check, which shows the tests would notice a checker that quietly passes.
