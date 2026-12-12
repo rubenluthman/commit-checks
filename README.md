@@ -24,6 +24,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | links | Relative Markdown links that do not point at a tracked file or folder, with exact case |
 | decision records | `docs/adr/` records and their index that break the format (title, `Status: Active · Date` line, four headings, no em dash); `Retired` fails, because a record that no longer applies is deleted |
 | decision record citations | In a repository with `docs/adr/`, an `ADR-NNNN` in any tracked text file (except `CHANGELOG.md`) with no record of that number. Cite another repository's record in words (`handbook decision record 0019`), or cover the line with an `allow` entry for `adr-cites` |
+| README shape | The root `README.md` with a first line that is not a level-1 heading, a badge image, a horizontal rule outside code fences, more than 100 lines (`readme_max_lines` changes the limit), or, where a `LICENSE` file exists, a last `##` section that is not the license |
 | house style | Vale alerts and warnings (all but a missing-grammar notice) from Vale 3.30.0 or later, with the pinned style package synced when its pin changes |
 | versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
 | release tags | Lightweight release tags |

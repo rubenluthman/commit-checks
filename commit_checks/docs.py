@@ -214,3 +214,97 @@ def check_adr_cites(ctx) -> List[Finding]:
                 if not ctx.allowed(f):
                     out.append(f)
     return out
+
+
+# ---------------------------------------------------------------- README shape
+
+README = "README.md"
+README_MAX_LINES = 100
+LICENSE_FILES = ("LICENSE", "LICENSE.md", "LICENSE.txt")
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
+HTML_IMAGE = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)", re.I)
+LICENSE_HEADING = re.compile(r"licen[cs]e", re.I)
+
+
+def _outside_code(lines: List[str]) -> List[Tuple[int, str]]:
+    """(line number, text) of every line that is not front matter or inside a code fence."""
+    out: List[Tuple[int, str]] = []
+    start = 0
+    if lines and lines[0].rstrip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), None)
+        if end is not None:
+            start = end + 1
+    fence = None
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if fence is None:
+            m = FENCE_OPEN.match(line)
+            if m:
+                fence = m.group(1)
+            else:
+                out.append((i + 1, line))
+        elif line.strip().startswith(fence[0] * len(fence)) and line.strip().strip(fence[0]) == "":
+            fence = None
+    return out
+
+
+HTML_H1_OPEN = re.compile(r"^<h1[\s>]", re.I)
+HTML_IMG_ALT = re.compile(r"<img\b[^>]*?\balt\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.I)
+
+
+def _has_title(body: List[Tuple[int, str]]) -> bool:
+    """The first line is `# Name`, or an HTML `<h1>` holding text or an image with alt text."""
+    if not body:
+        return False
+    first = body[0][1]
+    if re.match(r"^# \S", first):
+        return True
+    if not HTML_H1_OPEN.match(first):
+        return False
+    html = "\n".join(t for _, t in body)
+    end = re.search(r"</h1\s*>", html, re.I)
+    if end is None:
+        return False
+    inner = re.sub(r"^<h1[^>]*>", "", html[:end.start()], count=1, flags=re.I)
+    if any((m.group(1) or m.group(2) or "").strip() for m in HTML_IMG_ALT.finditer(inner)):
+        return True
+    return bool(re.sub(r"<[^>]*>", "", inner).strip())
+
+
+def check_readme_shape(ctx) -> List[Finding]:
+    """The root README keeps one shape: a title first, no badges, no rules, short, license last."""
+    paths = gitutil.index_paths(ctx.root)
+    if README not in paths:
+        return []
+    lines = read_index(ctx.root, README).replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    body = _outside_code(lines)
+    out: List[Finding] = []
+
+    def add(line: int, message: str) -> None:
+        out.append(Finding("readme-shape", README, line, message, "readme-shape"))
+
+    first = body[0] if body else (1, "")
+    if not _has_title(body):
+        add(first[0], "the first line must be the project's name as a level-1 heading: \"# Name\", or an HTML <h1> that holds the name as text or as a logo image with the name as its alt text, so a reader sees what the project is before anything else")
+    for number, text in body:
+        for m in list(MD_IMAGE.finditer(text)) + list(HTML_IMAGE.finditer(text)):
+            url = m.group(1).lower()
+            if "shields.io" in url or "/badge" in url:
+                add(number, "badge image: remove it; badges are noise on the first screen and the facts they show belong in the text")
+                break
+        if THEMATIC_BREAK.match(text):
+            add(number, "horizontal rule: remove it; headings already divide the README")
+    limit = ctx.settings.data.get("readme_max_lines", README_MAX_LINES)
+    if len(lines) > limit:
+        add(limit + 1, "the README has %d lines, over the limit of %d: move reference material into docs/, or raise readme_max_lines in .commit-checks.json" % (len(lines), limit))
+    if any(p in paths for p in LICENSE_FILES):
+        headings = [(n, t) for n, t in body if t.startswith("## ")]
+        if not headings:
+            add(len(lines), "the repository has a LICENSE file, so the README must end with a \"## License\" section")
+        elif not LICENSE_HEADING.search(headings[-1][1]):
+            add(headings[-1][0], "the last \"##\" section must be the license, so a reader finds it in the same place in every project; move this section above it")
+    return [f for f in out if not ctx.allowed(f)]

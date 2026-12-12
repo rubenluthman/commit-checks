@@ -83,7 +83,7 @@ class VersionTests(Base):
              "\t\t\t\tMARKETING_VERSION = 1.2.3;\n\t\t\t\tMARKETING_VERSION = 1.2.3;\n"),
             ({"type": "pyproject", "path": "pyproject.toml"}, "pyproject.toml", '[project]\nversion = "1.2.3"\n'),
             ({"type": "plist", "path": "Info.plist"}, "Info.plist", "<key>CFBundleShortVersionString</key>\n<string>1.2.3</string>\n"),
-            ({"type": "regex", "path": "README.md", "pattern": "Version: (\\S+)"}, "README.md", "Version: 1.2.3\n"),
+            ({"type": "regex", "path": "README.md", "pattern": "Version: (\\S+)"}, "README.md", "# x\nVersion: 1.2.3\n"),
         ]
         for source, path, text in cases:
             with self.subTest(type=source["type"]):

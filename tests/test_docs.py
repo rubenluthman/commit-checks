@@ -262,3 +262,81 @@ class AdrCiteTests(Base):
         self.assertBlocks(r.run("verify"), "ADR-0019 has no record")
         r.settings(allow=[{"rule": "adr-cites", "path": "AGENTS.md", "reason": "cites another repository's record"}])
         self.assertPasses(r.run("verify"))
+
+
+GOOD_README = "# Name\n\nWhat it is.\n\n```\n---\n```\n\n## Install\n\nRun it.\n\n## License\n\nMIT.\n"
+
+
+class ReadmeShapeTests(Base):
+    CHECK = "readme-shape"
+
+    def readme(self, text, license=True, settings=None):
+        r = self.repo(settings_extra=settings)
+        r.stage("README.md", text)
+        if license:
+            r.stage("LICENSE", "MIT\n")
+        return r
+
+    def test_a_good_readme_passes(self):
+        r = self.readme(GOOD_README)
+        self.assertPasses(r.run("verify"))
+        self.assertPasses(r.run("pre-commit"))
+
+    def test_an_html_h1_title_passes(self):
+        text = ("<h1>\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"d.svg\">\n"
+                "    <img src=\"l.svg\" alt=\"Name\" height=\"64\">\n  </picture>\n</h1>\n\nWhat it is.\n\n## License\n\nMIT.\n")
+        self.assertPasses(self.readme(text).run("verify"))
+
+    def test_an_h1_with_text_passes(self):
+        self.assertPasses(self.readme("<h1 align=\"center\">Name</h1>\n\n## License\n\nMIT.\n").run("verify"))
+
+    def test_an_h1_without_a_name_fails(self):
+        cases = {
+            "image-without-alt": "<h1>\n  <img src=\"l.svg\" height=\"64\">\n</h1>\n\n## License\n\nMIT.\n",
+            "image-with-empty-alt": "<h1><img src=\"l.svg\" alt=\"\"></h1>\n\n## License\n\nMIT.\n",
+            "empty": "<h1></h1>\n\n## License\n\nMIT.\n",
+            "unclosed": "<h1>Name\n\n## License\n\nMIT.\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                proc = self.readme(text).run("verify")
+                self.assertBlocks(proc, "FAIL readme-shape: README.md:1")
+                self.assertIn("logo image with the name as its alt text", proc.stderr)
+
+    def test_no_readme_passes(self):
+        self.assertPasses(self.repo().run("verify"))
+
+    def test_front_matter_and_fenced_rules_pass(self):
+        r = self.readme("---\ntitle: x\n---\n# Name\n\n~~~\n***\n~~~\n\n## License\n\nMIT.\n")
+        self.assertPasses(r.run("verify"))
+
+    def test_no_license_file_needs_no_license_section(self):
+        self.assertPasses(self.readme("# Name\n\n## Install\n\nRun it.\n", license=False).run("verify"))
+
+    def test_each_finding_fails(self):
+        cases = {
+            "title": ("Name\n\n## License\n\nMIT.\n", "README.md:1 (the first line must be"),
+            "badge": ("# Name\n\n![ci](https://img.shields.io/x.svg)\n\n## License\n\nMIT.\n", "README.md:3 (badge image"),
+            "badge-path": ("# Name\n\n[![ci](https://x.example/actions/badge.svg)](https://x.example)\n\n## License\n\nMIT.\n", "README.md:3 (badge image"),
+            "badge-html": ("# Name\n\n<img src=\"https://img.shields.io/x.svg\">\n\n## License\n\nMIT.\n", "README.md:3 (badge image"),
+            "rule": ("# Name\n\n---\n\n## License\n\nMIT.\n", "README.md:3 (horizontal rule"),
+            "rule-stars": ("# Name\n\n* * *\n\n## License\n\nMIT.\n", "README.md:3 (horizontal rule"),
+            "length": ("# Name\n" + "line\n" * 100 + "\n## License\n\nMIT.\n", "over the limit of 100"),
+            "license-last": ("# Name\n\n## License\n\nMIT.\n\n## Install\n\nRun it.\n", "README.md:7 (the last"),
+            "no-sections": ("# Name\n\nText.\n", "must end with a \"## License\" section"),
+        }
+        for name, (text, message) in cases.items():
+            with self.subTest(name=name):
+                r = self.readme(text)
+                proc = r.run("verify")
+                self.assertBlocks(proc, "FAIL readme-shape: README.md")
+                self.assertIn(message, proc.stderr)
+
+    def test_the_limit_setting_moves_the_limit(self):
+        text = "# Name\n" + "line\n" * 120 + "\n## License\n\nMIT.\n"
+        self.assertPasses(self.readme(text, settings={"readme_max_lines": 130}).run("verify"))
+        self.assertBlocks(self.readme(text, settings={"readme_max_lines": 50}).run("verify"), "over the limit of 50")
+
+    def test_a_bad_limit_setting_is_an_error(self):
+        r = self.readme(GOOD_README, settings={"readme_max_lines": "many"})
+        self.assertErrors(r.run("verify"), "readme_max_lines")

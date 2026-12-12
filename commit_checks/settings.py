@@ -9,7 +9,7 @@ from .errors import CheckError
 
 SETTINGS_FILE = ".commit-checks.json"
 VISIBILITIES = ("private", "public", "going-public")
-KNOWN_KEYS = {"version", "commit", "source", "visibility", "email_allow", "allow", "self", "release", "links_exclude", "adr_exempt", "vale", "conventional_commits", "subject_max", "annotated_tags_from", "settings_keys", "docs_only", "binary_allow"}
+KNOWN_KEYS = {"version", "commit", "source", "visibility", "email_allow", "allow", "self", "release", "links_exclude", "adr_exempt", "vale", "conventional_commits", "subject_max", "annotated_tags_from", "settings_keys", "docs_only", "binary_allow", "readme_max_lines"}
 
 
 class Settings:
@@ -54,6 +54,10 @@ def load(root: str) -> Settings:
         v = data["binary_allow"]
         if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
             raise CheckError("settings: binary_allow must be a list of non-empty path globs")
+    if "readme_max_lines" in data:
+        v = data["readme_max_lines"]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+            raise CheckError("settings: readme_max_lines must be a whole number of at least 1")
     if "docs_only" in data:
         _validate_docs_only(data["docs_only"])
     return Settings(data)

@@ -24,7 +24,7 @@ class RuleGlobTests(Base):
     def test_an_orphaned_glob_fails(self):
         r = self.repo()
         r.stage(".agents/rules/swift.md", rule("Sources/**/*.swift"))
-        r.stage("README.md", "x\n")
+        r.stage("README.md", "# x\n")
         self.assertBlocks(r.run("verify"), "matches no tracked file")
         self.assertBlocks(r.run("pre-commit"), "rule-globs")
 
@@ -320,7 +320,7 @@ class VerifyScriptTests(Base):
 
     def test_no_script_passes(self):
         r = self.repo()
-        r.stage("README.md", "x\n")
+        r.stage("README.md", "# x\n")
         self.assertPasses(r.run("verify"))
 
     def test_an_untracked_script_passes(self):

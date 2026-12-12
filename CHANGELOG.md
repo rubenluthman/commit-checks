@@ -2,6 +2,8 @@
 
 ## [0.7.20] - Unreleased
 
+- New check `readme-shape`, on by default: the root `README.md` starts with a level-1 heading (`# Name`, or an HTML `<h1>` holding the name as text or as a logo with alt text), holds no badge image and no horizontal rule (code fences and front matter excepted), has at most 100 lines (`readme_max_lines` changes the limit), and, where a `LICENSE` file exists, ends with a license section. A repository without a `README.md` is not checked.
+
 ## [0.7.19] - 2026-12-11
 
 - The `vale` check needs Vale 3.30.0 or later (`brew upgrade vale`). An older one fails, except locally in a repository with a `CONTRIBUTING.md`, where it is a notice and a skip.
