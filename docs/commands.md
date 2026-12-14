@@ -28,6 +28,23 @@ The mode looks at staged and unstaged changes, deletions, both sides of a rename
 if scripts/commit-checks docs-only; then DOCS_ONLY=1; else DOCS_ONLY=0; fi
 ```
 
+`docs-only --since BASE [--against TIP]` judges a range instead of the working tree; TIP defaults to `HEAD`. A session that lands a build after main moved runs it to learn whether every commit main gained is docs:
+
+```sh
+scripts/commit-checks docs-only --since <build base> --against origin/main
+```
+
+It lists every commit in `BASE..TIP` (merged-in side commits too), oldest first, as a 12-character hash, `docs` or `code`, the subject, and for code the first code file with `(and N more)`. A merge is judged by everything it brought in compared with its first parent; a root commit against the empty tree; an empty commit counts as docs. Deletions and both sides of a rename count. A file that `docs_only.except` keeps out counts as code, is marked `(docs_only.except)` and named in a last line, `kept out by docs_only.except: a, b`, which ends with ` (no other code)` when every code file in the range is such a file, so a gate can rerun only the steps that read them. The summary line says `docs-only: N commits in BASE..TIP, all docs` or `code: K of N commits in BASE..TIP change code`. The list comes from the working tree's `.commit-checks.json`; a commit that changed that file is code anyway.
+
+```
+1a2b3c4d5e6f docs  docs(roadmap): add X
+9a8b7c6d5e4f code  chore(release): 1.2.0  [CHANGELOG.md (docs_only.except)]
+code: 1 of 2 commits in 1a2b3c4..HEAD change code
+kept out by docs_only.except: CHANGELOG.md (no other code)
+```
+
+Exit 0: all commits are docs. Exit 1: some commit is code, or it cannot tell: no `docs_only` setting, `CI` set, or an empty range (a reversed or wrong ref would otherwise pass). Exit 2: BASE or TIP is not a commit, `--against` without `--since`, a missing value, an unknown or repeated argument, or a git error.
+
 The list names docs, not code: a new file type then counts as code, and the check fails closed. A list of code would fail open.
 
 ## Rolling out a release

@@ -29,8 +29,10 @@ USAGE = """usage: commit-checks MODE
   release [-m SUBJECT] [--owner-agreed] [--dry-run]
                         release the open version: check the tree and origin, run scripts/verify_commit.sh, date the heading,
                         commit, tag (message = subject), push main then the tag, and confirm the remote tag is HEAD
-  docs-only             exit 0 when every changed file is docs (a script may skip its build and tests),
-                        1 when code changed or it cannot tell, 2 when it could not run
+  docs-only [--since BASE [--against TIP]]
+                        exit 0 when every changed file is docs (a script may skip its build and tests),
+                        1 when code changed or it cannot tell, 2 when it could not run;
+                        with --since, judge every commit in BASE..TIP (TIP defaults to HEAD) instead
 """
 ZERO = "0" * 40
 
@@ -74,6 +76,27 @@ def _pushed_refs(stdin_text: str) -> List[tuple]:
     return refs
 
 
+def _docs_only_args(args: List[str]) -> tuple:
+    """(base, tip) for `docs-only --since BASE [--against TIP]`; (None, None) for the plain mode."""
+    given: dict = {}
+    i = 0
+    while i < len(args):
+        name = args[i]
+        if name not in ("--since", "--against"):
+            raise CheckError("docs-only: unknown argument: %s" % name)
+        if name in given:
+            raise CheckError("docs-only: %s given twice" % name)
+        if i + 1 >= len(args) or not args[i + 1] or args[i + 1].startswith("-"):
+            raise CheckError("docs-only: %s needs a value" % name)
+        given[name] = args[i + 1]
+        i += 2
+    if "--against" in given and "--since" not in given:
+        raise CheckError("docs-only: --against needs --since")
+    if "--since" not in given:
+        return None, None
+    return given["--since"], given.get("--against", "HEAD")
+
+
 def _run(argv: List[str]) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
         sys.stdout.write(USAGE)
@@ -88,9 +111,13 @@ def _run(argv: List[str]) -> int:
     if mode == "release":
         return releasecmd.release_main(argv[1:], os.getcwd())
     if mode == "docs-only":
+        base, tip = _docs_only_args(argv[1:])
         root = gitutil.toplevel(os.getcwd())
         conf = settings.load(root)
-        docs, why = changes.classify(root, conf.data)
+        if base is not None:
+            docs, why = changes.classify_range(root, conf.data, base, tip)
+        else:
+            docs, why = changes.classify(root, conf.data)
         sys.stdout.write(why + "\n")
         return 0 if docs else 1
     if mode not in checks.MODES:

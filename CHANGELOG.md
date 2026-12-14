@@ -2,6 +2,8 @@
 
 ## [0.7.21] - Unreleased
 
+- `docs-only --since BASE [--against TIP]` judges every commit in a range as docs or code by the repository's `docs_only` list, so a session landing after main moved no longer reads `git log --stat` by eye. Plain `docs-only` is unchanged.
+
 ## [0.7.20] - 2026-12-12
 
 - New check `readme-shape`, on by default: the root `README.md` starts with a level-1 heading (`# Name`, or an HTML `<h1>` holding the name as text or as a logo with alt text), holds no badge image and no horizontal rule (code fences and front matter excepted), has at most 100 lines (`readme_max_lines` changes the limit), and, where a `LICENSE` file exists, ends with a license section. A repository without a `README.md` is not checked.
