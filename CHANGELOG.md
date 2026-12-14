@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.21] - Unreleased
+## [0.7.21] - 2026-12-14
 
 - `docs-only --since BASE [--against TIP]` judges every commit in a range as docs or code by the repository's `docs_only` list, so a session landing after main moved no longer reads `git log --stat` by eye. Plain `docs-only` is unchanged.
 
