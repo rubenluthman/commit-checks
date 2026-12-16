@@ -2,8 +2,8 @@
 
 ## [0.7.22] - Unreleased
 
-- New setting `test`: the repository's full gate command. With it, `pre-push` refuses a push whose pushed tree has not passed it. A pass is a recorded code tree: `commit-checks passed record`, the last step of a gate, stores the hash of the working tree (tracked files as they are, plus untracked files that are not ignored, minus every path `docs_only` counts as docs) under the git common directory. `pre-push` skips the command when the pushed tip's code tree is recorded, or when every pushed commit is docs by `docs_only` (judged on the pushed commits, not the working tree); it otherwise runs the command as it is (the command wraps its own heavy steps) and refuses the push when it fails or when the working tree's code differs from the pushed code. A repository without `test` behaves as before. See [The test gate](docs/commands.md#the-test-gate).
-- `release` pushes the release commit and its tag with one `git push --atomic`, so the commit never lands without the tag or the reverse. When the verify script recorded a pass for the tree it verified, the release commit carries that pass.
+- New setting `test`, the repository's full gate command: `pre-push` refuses a push whose code has not passed it, and `commit-checks passed record`, run last in the gate, records a pass. See [The test gate](docs/commands.md#the-test-gate).
+- `release` pushes the release commit and its tag in one atomic push, so neither lands without the other.
 
 ## [0.7.21] - 2026-12-14
 
