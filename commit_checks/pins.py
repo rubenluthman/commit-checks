@@ -446,6 +446,24 @@ class HouseStylePin(PinType):
         return Pin("update", old, {self.FILE: new.encode("utf-8")})
 
 
+STYLE_IS_BUNDLED = "house-style is part of commit-checks now; drop it from the consumer list"
+
+
+def carries_house_style(root: str) -> bool:
+    """Whether the release this repository pins has the house style in it. A release that cannot be read counts as one
+    that does not, so a missing house-style pin stays a problem."""
+    checks = CommitChecksPin()
+    reading = checks.read(root)
+    commit = reading.forms[0]["resolved"]["revision"] if reading.forms else None
+    if not commit:
+        return False
+    try:
+        repo = checks.package_repo()
+        return Target(checks.name, "", commit, repo).read_at(commit, BUNDLED_STYLE) is not None
+    except CheckError:
+        return False
+
+
 PIN_TYPES: Dict[str, PinType] = {p.name: p for p in (CommitChecksPin(), HouseStylePin())}
 
 

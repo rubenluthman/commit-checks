@@ -11,8 +11,8 @@ import time
 import types
 from unittest import mock
 
-from commit_checks import rollout, vale
-from commit_checks.pins import Pin
+from commit_checks import pinreport, rollout, vale
+from commit_checks.pins import PIN_TYPES, STYLE_IS_BUNDLED, Pin
 from support import Base, env_for
 
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -688,6 +688,32 @@ class TestBundledStyle(RollOutBase):
         root = self.consumer(self.OLD.replace("Packages = ", "Packages = Microsoft, "))
         self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.2.0"}))
         self.assertIn("\nPackages = Microsoft\n", read(os.path.join(root, ".vale.ini")))
+
+    def test_a_listed_house_style_is_a_note_once_the_release_carries_it(self):
+        self.bundle_release()
+        root = self.consumer("StylesPath = .vale/styles\n", tag="v1.2.0")
+        head = self.head(root)
+        with mock.patch.dict(os.environ, {"COMMIT_CHECKS_PATH": self.pkg}):
+            report = pinreport.consumer_report(self.consumers[0], [PIN_TYPES["house-style"]])["packages"]["house-style"]
+        self.assertEqual(report["problems"], [])
+        self.assertEqual(report["notes"], [STYLE_IS_BUNDLED])
+        for pins in ({"house-style": "v0.3.6"}, {"commit-checks": "v1.2.0", "house-style": "v0.3.6"}):
+            proc = self.roll(None, "--apply", pins=pins)
+            self.assertPasses(proc)
+            self.assertIn("CURRENT", proc.stdout)
+            self.assertIn(STYLE_IS_BUNDLED, proc.stdout)
+            self.assertUntouched(root, head)
+
+    def test_a_listed_house_style_is_still_missing_on_a_release_without_it(self):
+        self.bundle_release()
+        root = self.consumer("StylesPath = .vale/styles\n", tag="v1.1.0")
+        head = self.head(root)
+        with mock.patch.dict(os.environ, {"COMMIT_CHECKS_PATH": self.pkg}):
+            report = pinreport.consumer_report(self.consumers[0], [PIN_TYPES["house-style"]])["packages"]["house-style"]
+        self.assertEqual(report["problems"], ["listed as loading house-style, but no pin found"])
+        self.assertEqual(report["notes"], [])
+        self.assertBlocks(self.roll(None, "--apply", pins={"house-style": "v0.3.6"}))
+        self.assertUntouched(root, head)
 
     def test_a_release_without_the_style_leaves_the_line_and_moves_both_pins(self):
         root = self.consumer(self.OLD.replace("v0.4.0", "v0.3.4"), tag="v1.0.0")

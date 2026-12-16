@@ -27,7 +27,8 @@ from . import gitutil
 from .errors import CheckError
 from . import pinreport
 from .consumerlist import Consumers, load_list, not_found_text, not_listed_text
-from .pins import BUNDLED_STYLE, LOADER_FILE, PIN_TYPES, Pin, PinType, Target
+from .pins import (BUNDLED_STYLE, LOADER_FILE, PIN_TYPES, STYLE_IS_BUNDLED, Pin, PinType, Target,
+                   carries_house_style)
 
 OK = {"updated", "would update", "current", "local", "range", "waits"}
 VERIFY_TIMEOUT = 4 * 3600  # a consumer's verification script and each of its commits, not counting waits for the lock
@@ -313,8 +314,13 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
         return Result(name, "blocked", "folder not found")
     try:
         # A commit-checks release that carries the house style removes that pin itself, in its own commit.
-        if "commit-checks" not in held and any(
-                p.name == "commit-checks" and t.read_at(t.commit, BUNDLED_STYLE) is not None for p, t in pins):
+        arrives = "commit-checks" not in held and any(
+            p.name == "commit-checks" and t.read_at(t.commit, BUNDLED_STYLE) is not None for p, t in pins)
+        for ptype, _t in pins:
+            if ptype.name == "house-style" and not ptype.detect(root, entry) and (arrives or carries_house_style(root)):
+                notes.append(STYLE_IS_BUNDLED)
+                pins = [x for x in pins if x[0].name != "house-style"]
+        if arrives:
             pins = [x for x in pins if x[0].name != "house-style"]
         if os.path.realpath(gitutil.toplevel(root)) != os.path.realpath(root):
             return Result(name, "blocked", "not the root of a git repository")
@@ -342,7 +348,8 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
                 return Result(name, "local", "local-path reference, not edited", notes)
             if any(x[2].status == "range" for x in planned):
                 return Result(name, "range", "version range in a library, nothing to move", notes)
-            return Result(name, "current", ", ".join("%s %s" % (t.name, pin.current) for t, _g, pin in planned), notes)
+            current = ", ".join("%s %s" % (t.name, pin.current) for t, _g, pin in planned)
+            return Result(name, "current", current or "the house style is part of commit-checks", notes)
         held_pins = [x for x in updates if x[0].name in held]
         updates = [x for x in updates if x[0].name not in held]
         if not updates:

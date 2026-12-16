@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple
 
 from .errors import CheckError
 from .consumerlist import Consumers, load_list, not_found_text, not_listed_text
-from .pins import PIN_TYPES, PinType, Reading
+from .pins import PIN_TYPES, STYLE_IS_BUNDLED, PinType, Reading, carries_house_style
 
 FORMAT = 1
 
@@ -25,14 +25,17 @@ def consumer_report(entry: dict, ptypes: List[PinType]) -> dict:
         reading = ptype.read(entry["path"], entry) if exists else Reading()
         detected = bool(reading.forms)
         problems = list(reading.problems)
+        notes = []
         if declared and not exists:
             problems.append("folder not found")
+        elif declared and not detected and ptype.name == "house-style" and carries_house_style(entry["path"]):
+            notes.append(STYLE_IS_BUNDLED)
         elif declared and not detected:
             problems.append(not_found_text(ptype.name))
         elif detected and not declared:
             problems.append(not_listed_text(ptype.name))
         packages[ptype.name] = {"declared": declared, "detected": detected, "forms": reading.public_forms(),
-                                "version": reading.version, "problems": problems}
+                                "version": reading.version, "problems": problems, "notes": notes}
     return {"name": entry["name"], "path": entry["path"], "exists": exists, "packages": packages}
 
 
@@ -81,11 +84,13 @@ def _text(report: dict) -> str:
         for name, pk in c["packages"].items():
             if not (pk["declared"] or pk["detected"]):
                 continue
-            lines.append("%-24s %-14s %s" % (c["name"], name, pk["version"] or "no single version"))
+            version = pk["version"] or ("part of commit-checks" if pk["notes"] else "no single version")
+            lines.append("%-24s %-14s %s" % (c["name"], name, version))
             for f in pk["forms"]:
                 req = f["requirement"]
                 lines.append("    %s %s: %s%s" % (f["kind"], f["file"], ("%s %s" % (req["type"], req["version"] or "")).strip() if req else "lock only",
                                                   (", resolved " + f["resolved"]["version"]) if f["resolved"] and f["resolved"]["version"] else ""))
+            lines.extend("    " + note for note in pk["notes"])
             for pr in pk["problems"]:
                 lines.append("    " + problem_note(pr))
     for u in report["unlisted"]:
