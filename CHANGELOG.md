@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.9.0] - Unreleased
+
 ## [0.8.0] - 2026-12-16
 
 - The house style ships with the checks: the `vale` check uses the rules of the pinned release, and `roll-out` removes the style package from `.vale.ini`, so a repository has nothing to do beyond the roll-out. See [The house style](docs/house-style.md).
