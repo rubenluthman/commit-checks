@@ -4,7 +4,7 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, NamedTuple, Set, Tuple
 from urllib.parse import unquote
 
 from . import gitutil
@@ -94,9 +94,40 @@ def check_links(ctx) -> List[Finding]:
 
 # ---------------------------------------------------------------- decision records
 
-ADR_DIR = "docs/adr"
-INDEX_PATH = ADR_DIR + "/README.md"
-ADR_FILE = re.compile(r"^(\d{4})-[a-z0-9-]+\.md$")
+class Layout(NamedTuple):
+    """Where one repository keeps its decision records, and how they are cited."""
+    folder: str
+    digits: int
+    prefix: str  # of a citation: ADR- or D-
+
+    @property
+    def index(self) -> str:
+        return self.folder + "/README.md"
+
+    @property
+    def file_name(self):
+        return re.compile(r"^(\d{%d})-[a-z0-9-]+\.md$" % self.digits)
+
+    @property
+    def cite(self):
+        return re.compile(r"(?<![A-Za-z0-9_])%s(\d{%d})(?![0-9])" % (self.prefix, self.digits))
+
+
+ADR = Layout("docs/adr", 4, "ADR-")
+DECISIONS = Layout("docs/decisions", 3, "D-")
+
+
+def _layouts(paths: List[str]) -> List[Layout]:
+    """The layouts with a tracked file: none, one, or both (a move left half done)."""
+    return [l for l in (ADR, DECISIONS) if any(p.startswith(l.folder + "/") for p in paths)]
+
+
+def _both_folders(ctx, check: str) -> List[Finding]:
+    message = "decision records are in both %s/ and %s/: finish the move, so that only %s/ is left" % (ADR.folder, DECISIONS.folder, DECISIONS.folder)
+    f = Finding(check, ADR.folder, 0, message, check)
+    return [] if ctx.allowed(f) else [f]
+
+
 HEADINGS = ["## Decision", "## Why", "## What we gave up", "## Revisit if"]
 STATUS_LINE = re.compile(r"^Status: Active · (\d{4}-\d{2}-\d{2})$")
 RETIRED_LINE = re.compile(r"^Status: Retired\b")
@@ -105,19 +136,27 @@ VALE_DIRECTIVE = re.compile(r"^<!-- vale [^>]*-->\s*$")
 
 
 def check_adr_format(ctx) -> List[Finding]:
-    paths = [p for p in gitutil.index_paths(ctx.root) if p.startswith(ADR_DIR + "/") and "/" not in p[len(ADR_DIR) + 1:]]
+    tracked = gitutil.index_paths(ctx.root)
+    layouts = _layouts(tracked)
+    if len(layouts) > 1:
+        return _both_folders(ctx, "adr-format")
+    if not layouts:
+        return []
+    layout = layouts[0]
+    folder = layout.folder
+    paths = [p for p in tracked if p.startswith(folder + "/") and "/" not in p[len(folder) + 1:]]
     if not paths:
         return []
     exempt = set(ctx.settings.data.get("adr_exempt", []))
     errors: List[str] = []
     adrs: List[Dict[str, str]] = []
     seen: Set[str] = set()
-    names = sorted(p[len(ADR_DIR) + 1:] for p in paths if p != INDEX_PATH)
+    names = sorted(p[len(folder) + 1:] for p in paths if p != layout.index)
     for name in names:
-        label = "%s/%s" % (ADR_DIR, name)
-        m = ADR_FILE.match(name)
+        label = "%s/%s" % (folder, name)
+        m = layout.file_name.match(name)
         if not m:
-            errors.append("%s: file name must be NNNN-title.md" % label)
+            errors.append("%s: a decision record's file name must be %s-title.md" % (label, "N" * layout.digits))
             continue
         adr_id = m.group(1)
         raw = read_index(ctx.root, label)
@@ -157,46 +196,50 @@ def check_adr_format(ctx) -> List[Finding]:
             if not any(l.strip() for l in lines[start + 1:end]):
                 errors.append("%s: \"%s\" is empty" % (label, heading[3:]))
         adrs.append({"id": adr_id, "file": name, "title": title or "", "status": "Active" if sm else ""})
-    if INDEX_PATH not in paths:
-        errors.append("%s: file is missing" % INDEX_PATH)
+    if layout.index not in paths:
+        errors.append("%s: file is missing" % layout.index)
     else:
         rows: Dict[str, Dict[str, str]] = {}
-        for line in read_index(ctx.root, INDEX_PATH).split("\n"):
+        for line in read_index(ctx.root, layout.index).split("\n"):
             cells = [c.strip() for c in line.split("|")]
-            link = re.match(r"^\[(\d{4})\]\(([^)]+)\)$", cells[1] if len(cells) > 1 else "")
+            link = re.match(r"^\[(\d{%d})\]\(([^)]+)\)$" % layout.digits, cells[1] if len(cells) > 1 else "")
             if link:
                 rows[link.group(1)] = {"file": link.group(2), "title": cells[2] if len(cells) > 2 else "", "status": cells[3] if len(cells) > 3 else ""}
         for adr in adrs:
             row = rows.get(adr["id"])
             if row is None:
-                errors.append("%s: ADR-%s is missing from the index" % (INDEX_PATH, adr["id"]))
+                errors.append("%s: decision record %s%s is missing from the index" % (layout.index, layout.prefix, adr["id"]))
             elif row["file"] != adr["file"] or row["title"] != adr["title"] or (adr["id"] not in exempt and row["status"] != adr["status"]):
-                errors.append("%s: ADR-%s row differs from the record (link, title, or status)" % (INDEX_PATH, adr["id"]))
+                errors.append("%s: decision record %s%s: its index row differs from the record (link, title, or status)" % (layout.index, layout.prefix, adr["id"]))
         for adr_id in rows:
             if not any(a["id"] == adr_id for a in adrs):
-                errors.append("%s: ADR-%s has no matching record" % (INDEX_PATH, adr_id))
-    return [Finding("adr-format", "docs/adr", 0, e, "adr-format") for e in errors if not ctx.allowed(Finding("adr-format", "docs/adr", 0, e, "adr-format"))]
+                errors.append("%s: the index lists %s%s, but there is no matching decision record" % (layout.index, layout.prefix, adr_id))
+    return [f for f in (Finding("adr-format", folder, 0, e, "adr-format") for e in errors) if not ctx.allowed(f)]
 
 
-ADR_CITE = re.compile(r"(?<![A-Za-z0-9_])ADR-(\d{4})(?![0-9])")
 CITE_SKIP = {"CHANGELOG.md"}
 
 
 def check_adr_cites(ctx) -> List[Finding]:
-    """In a repository with `docs/adr/`, every `ADR-NNNN` in a tracked text file names a record that exists.
-    CHANGELOG.md records history and is skipped. A citation of another repository's record is written
-    in words (`handbook decision record 0019`) or covered by an `allow` entry."""
+    """In a repository with decision records, every citation (`ADR-NNNN` with `docs/adr/`, `D-NNN` with
+    `docs/decisions/`) in a tracked text file names a record that exists. CHANGELOG.md records history and
+    is skipped. A citation of another repository's record is written in words
+    (`handbook decision record 19`) or covered by an `allow` entry."""
     paths = gitutil.index_paths(ctx.root)
-    prefix = ADR_DIR + "/"
-    if not any(p.startswith(prefix) for p in paths):
+    layouts = _layouts(paths)
+    if len(layouts) > 1:
+        return _both_folders(ctx, "adr-cites")
+    if not layouts:
         return []
+    layout = layouts[0]
+    prefix = layout.folder + "/"
     known = set()
     for p in paths:
-        m = ADR_FILE.match(p[len(prefix):]) if p.startswith(prefix) else None
+        m = layout.file_name.match(p[len(prefix):]) if p.startswith(prefix) else None
         if m:
             known.add(m.group(1))
     # -I skips binary files; exit 1 means no match; any other failure raises CheckError.
-    proc = gitutil.run(["grep", "--cached", "-I", "-n", "-z", "-E", "ADR-[0-9]{4}"], ctx.root, ok=(0, 1))
+    proc = gitutil.run(["grep", "--cached", "-I", "-n", "-z", "-E", "%s[0-9]{%d}" % (layout.prefix, layout.digits)], ctx.root, ok=(0, 1))
     out: List[Finding] = []
     for hit in proc.stdout.split(b"\n"):
         if not hit:
@@ -208,9 +251,9 @@ def check_adr_cites(ctx) -> List[Finding]:
         if path in CITE_SKIP:
             continue
         text = parts[2].decode("utf-8", "replace")
-        for m in ADR_CITE.finditer(text):
+        for m in layout.cite.finditer(text):
             if m.group(1) not in known:
-                f = Finding("adr-cites", path, int(parts[1]), "ADR-%s has no record in %s" % (m.group(1), ADR_DIR), "adr-cites")
+                f = Finding("adr-cites", path, int(parts[1]), "%s%s has no decision record in %s" % (layout.prefix, m.group(1), layout.folder), "adr-cites")
                 if not ctx.allowed(f):
                     out.append(f)
     return out

@@ -2,8 +2,6 @@
 
 ## Active for consumers
 
-- Read decision records from `docs/decisions/NNN-slug.md`, cited as `D-NNN`, and keep reading `docs/adr/NNNN-slug.md` and `ADR-NNNN` until a repository has moved, so a repository can rename its records in one commit after the roll-out. A command renames one repository's records and every citation in its tracked files, with a dry run first; old commit messages keep `ADR-NNNN`, which the checks never read. The records are edited in place, and the name says so: an architecture decision record, in its usual sense, never changes once accepted.
-
 ## Active in the package
 
 - Compare the local Vale version with the one CI installs. The `vale` check accepts any Vale from 3.30.0 on, while the workflow installs exactly 3.30.0, so a newer local Vale can pass text that CI then flags. Done when a local run whose Vale differs from the version in `templates/workflows/commit-checks.yml` says so (a notice or a failure, chosen in the plan), shown with a fake Vale of another version. Prior work: the house-style package's rule tests required the two to be equal; not searched further. Lead: the CI workflow already downloads Vale by release with a sha256 per platform (`.github/workflows/ci.yml`); running that same pinned binary locally would remove the drift without brew. Vale's npm package (`@vale-cli/vale`, since 3.30.0) does the same but would add npm to Swift repositories.

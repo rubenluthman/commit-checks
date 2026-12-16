@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from . import changes, checks, gitutil, pinreport, release, releasecmd, rollout, settings, testgate
+from . import changes, checks, decisions, gitutil, pinreport, release, releasecmd, rollout, settings, testgate
 from .errors import CheckError, Finding
 
 USAGE = """usage: commit-checks MODE
@@ -31,6 +31,9 @@ USAGE = """usage: commit-checks MODE
   release [-m SUBJECT] [--owner-agreed] [--dry-run]
                         release the open version: check the tree and origin, run scripts/verify_commit.sh, date the heading,
                         commit, tag (message = subject), push main and the tag in one atomic push, and confirm the remote tag is HEAD
+  decisions rename [--apply]
+                        move docs/adr/ records to docs/decisions/ and rewrite ADR-NNNN to D-NNN in the tracked files
+                        (dry run unless --apply; stages, never commits)
   docs-only [--since BASE [--against TIP]]
                         exit 0 when every changed file is docs (a script may skip its build and tests),
                         1 when code changed or it cannot tell, 2 when it could not run;
@@ -108,6 +111,8 @@ def _run(argv: List[str]) -> int:
         return rollout.main(argv[1:])
     if mode == "pins":
         return pinreport.main(argv[1:])
+    if mode == "decisions":
+        return decisions.main(argv[1:], os.getcwd())
     if mode == "passed":
         return testgate.passed_main(argv[1:], os.getcwd())
     if mode == "open":

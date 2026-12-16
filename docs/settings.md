@@ -17,7 +17,7 @@ Add an entry to `allow` with a rule (a gitleaks rule ID, or a check name such as
 - `binary_allow`: a list of path globs (the whole repository-relative path; `*` also crosses `/`) for the binary-media check, for example `["static/*.png"]`. An empty list turns the check on with nothing allowed. Without the key the check is off.
 - `links_exclude`: path patterns the link check skips.
 - `readme_max_lines`: the most lines the root `README.md` may have (default 100); see [the README shape check](checks.md#the-readme-keeps-one-shape).
-- `adr_exempt`: record numbers that keep an old format and skip the heading check.
+- `adr_exempt`: record numbers that keep an old format and skip the heading check, written as in the file names: `"015"` in `docs/decisions/`, `"0015"` in `docs/adr/`.
 - `vale`: `{"globs": ["*.md"], "exclude": []}` picks the files Vale checks. A repository without a `.vale.ini` gets [the house style](house-style.md). The check needs Vale 3.30.0 or later. A repository with a `CONTRIBUTING.md` gets a notice instead of a failure when Vale is missing or older locally; CI always fails.
 - `annotated_tags_from`: a version such as `0.1.10`; release tags below it may stay lightweight. `pre-push` applies the same rule to release tags being pushed, so a lightweight one is stopped before it reaches the remote.
 - `test`: the repository's full gate command, as a shell command line run from the repository root (for example `./scripts/verify_commit.sh`). With it, `pre-push` refuses a push whose tree has not passed it; see [The test gate](commands.md#the-test-gate). Without it nothing changes.

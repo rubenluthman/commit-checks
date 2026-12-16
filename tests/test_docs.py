@@ -122,7 +122,7 @@ class AdrTests(Base):
     def test_an_index_row_without_a_record_fails(self):
         r = self.adrs(2)
         r.git("rm", "-q", "-f", "docs/adr/" + fname(2))
-        self.assertAdr(r, "ADR-0002 has no matching record")
+        self.assertAdr(r, "the index lists ADR-0002, but there is no matching decision record")
 
     def test_deleting_a_replaced_record_passes_once_the_index_agrees(self):
         r = self.adrs(3)
@@ -182,7 +182,7 @@ class AdrTests(Base):
         r.write("docs/adr/" + fname(1), record(1, status="Accepted"))  # unstaged
         self.assertPasses(r.run("verify"))
         r.git("add", "-A")
-        self.assertAdr(r, "ADR-0001 row differs")
+        self.assertAdr(r, "ADR-0001: its index row differs")
 
     def test_vale_directive_comments_around_the_title_are_ignored(self):
         r = self.adrs(1)
@@ -226,13 +226,13 @@ class AdrCiteTests(Base):
                     text = record(1, body="This follows ADR-0012.")
                 self.cite(r, text, where)
                 self.assertBlocks(r.run("verify"), "FAIL adr-cites: %s:" % where)
-                self.assertBlocks(r.run("pre-commit"), "ADR-0012 has no record")
+                self.assertBlocks(r.run("pre-commit"), "ADR-0012 has no decision record")
 
     def test_a_record_deleted_leaves_its_citation_failing(self):
         r = self.cite(self.adrs(3), "per ADR-0002\n")
         r.git("rm", "-q", "-f", "docs/adr/" + fname(2))
         r.stage("docs/adr/README.md", "# Index\n\n" + "\n".join([index_row(1), index_row(3)]) + "\n")
-        self.assertBlocks(r.run("verify"), "ADR-0002 has no record")
+        self.assertBlocks(r.run("verify"), "ADR-0002 has no decision record")
 
     def test_a_repository_without_records_is_not_checked(self):
         r = self.cite(self.repo(), "per ADR-0012\n")
@@ -249,7 +249,7 @@ class AdrCiteTests(Base):
     def test_the_staged_text_counts_not_the_working_copy(self):
         r = self.cite(self.adrs(1), "per ADR-0012\n")
         r.write("AGENTS.md", "clean\n")
-        self.assertBlocks(r.run("verify"), "ADR-0012 has no record")
+        self.assertBlocks(r.run("verify"), "ADR-0012 has no decision record")
 
     def test_binary_files_are_skipped(self):
         r = self.adrs(1)
@@ -259,7 +259,7 @@ class AdrCiteTests(Base):
 
     def test_a_citation_of_another_repository_needs_an_allowance(self):
         r = self.cite(self.adrs(1), "the handbook's ADR-0019 applies\n")
-        self.assertBlocks(r.run("verify"), "ADR-0019 has no record")
+        self.assertBlocks(r.run("verify"), "ADR-0019 has no decision record")
         r.settings(allow=[{"rule": "adr-cites", "path": "AGENTS.md", "reason": "cites another repository's record"}])
         self.assertPasses(r.run("verify"))
 
@@ -340,3 +340,67 @@ class ReadmeShapeTests(Base):
     def test_a_bad_limit_setting_is_an_error(self):
         r = self.readme(GOOD_README, settings={"readme_max_lines": "many"})
         self.assertErrors(r.run("verify"), "readme_max_lines")
+
+
+def decision_row(n):
+    return "| [%03d](%03d-decision-%d.md) | Decision %d | Active |" % (n, n, n, n)
+
+
+class DecisionLayoutTests(Base):
+    CHECK = "adr-format"
+
+    def decisions(self, count):
+        r = self.repo()
+        for n in range(1, count + 1):
+            r.stage("docs/decisions/%03d-decision-%d.md" % (n, n), record(n))
+        r.stage("docs/decisions/README.md", "# Index\n\n" + "\n".join(decision_row(n) for n in range(1, count + 1)) + "\n")
+        return r
+
+    def assertBoth(self, r, text):
+        self.assertBlocks(r.run("verify"), text)
+        self.assertBlocks(r.run("pre-commit"), text)
+
+    def test_a_clean_repository_passes(self):
+        r = self.decisions(3)
+        r.stage("AGENTS.md", "See D-002, [D-001](docs/decisions/001-decision-1.md), SSD-500, D-12 and ADR-0009.\n")
+        self.assertPasses(r.run("verify"))
+        self.assertPasses(r.run("pre-commit"))
+
+    def test_the_record_shape_is_the_same(self):
+        r = self.decisions(1)
+        r.stage("docs/decisions/001-decision-1.md", record(1, status="Accepted"))
+        self.assertBoth(r, "Status: Active · YYYY-MM-DD")
+
+    def test_a_four_digit_file_name_fails(self):
+        r = self.decisions(1)
+        r.stage("docs/decisions/0002-other.md", record(2))
+        self.assertBoth(r, "file name must be NNN-title.md")
+
+    def test_a_record_missing_from_the_index_fails(self):
+        r = self.decisions(2)
+        r.stage("docs/decisions/README.md", "# Index\n\n" + decision_row(1) + "\n")
+        self.assertBoth(r, "D-002 is missing from the index")
+
+    def test_an_exempt_record_keeps_its_old_format(self):
+        r = self.decisions(1)
+        r.stage("docs/decisions/001-decision-1.md", "# Decision 1\n\nFree text.\n")
+        self.assertBoth(r, "headings")
+        r.settings(adr_exempt=["001"])
+        self.assertPasses(r.run("verify"))
+
+    def test_both_folders_fail(self):
+        r = self.decisions(1)
+        r.stage("docs/adr/0002-old.md", record(2))
+        self.assertBoth(r, "FAIL adr-format: docs/adr (decision records are in both docs/adr/ and docs/decisions/: finish the move")
+        self.assertBoth(r, "FAIL adr-cites: docs/adr (decision records are in both")
+
+
+class DecisionCiteTests(Base):
+    CHECK = "adr-cites"
+    decisions = DecisionLayoutTests.decisions
+
+    def test_a_citation_of_a_missing_record_fails(self):
+        r = self.decisions(2)
+        r.stage("src/main.swift", "// per D-012\n")
+        self.assertBlocks(r.run("verify"), "FAIL adr-cites: src/main.swift:1 (D-012 has no decision record in docs/decisions)")
+        self.assertBlocks(r.run("pre-commit"), "D-012 has no decision record")

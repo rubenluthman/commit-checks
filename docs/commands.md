@@ -1,6 +1,16 @@
 # Commands
 
-`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `passed`, `open`, `release`, `pins` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `passed`, `open`, `release`, `pins`, `decisions rename` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+
+## Renaming decision records
+
+`scripts/commit-checks decisions rename` moves a repository's records from `docs/adr/NNNN-title.md` to `docs/decisions/NNN-title.md`, cited as `D-NNN`. Records are edited in place when a decision changes, which an "architecture decision record" in its usual sense never is. Run it once in a repository that has `docs/adr/`, after its pin is a release that reads `docs/decisions/`, on a tree whose tracked files have no changes.
+
+Without `--apply` it is a dry run: it lists each file it would move or edit, with the number of citations and path rewrites per file, and each line to look at by hand, and changes nothing. With `--apply` it writes, stages the result and commits nothing, so read `git diff --cached`, run `verify` and commit.
+
+It rewrites, in every tracked text file (`CHANGELOG.md` too): `ADR-NNNN` to `D-NNN`; `docs/adr` paths, record file names and relative `adr/` links to their new places; index link labels; and the numbers in `adr_exempt`. It exits 2 and changes nothing when a number is 1000 or more, when `docs/adr/` holds a file that is neither a record nor the index, or when `docs/decisions/` already has tracked files.
+
+It leaves URLs and paths into another project's `docs/adr/` as they are, since those records move on their own. Fix by hand what it lists, such as prose that says "ADR", the index's column heading, or a range like `ADRs 1-3`. It cannot see a citation written in words (`decision record 19` in another repository) or a path built from parts in code.
 
 ## Opening and releasing a version
 
