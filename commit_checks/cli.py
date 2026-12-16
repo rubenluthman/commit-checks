@@ -6,13 +6,14 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from . import changes, checks, gitutil, pinreport, release, releasecmd, rollout, settings
+from . import changes, checks, gitutil, pinreport, release, releasecmd, rollout, settings, testgate
 from .errors import CheckError, Finding
 
 USAGE = """usage: commit-checks MODE
   pre-commit            scan what is staged (the pre-commit hook)
   commit-msg FILE       scan a commit message (the commit-msg hook)
-  pre-push              scan every pushed commit that no remote has yet (the pre-push hook; reads refs on stdin)
+  pre-push              scan every pushed commit that no remote has yet (the pre-push hook; reads refs on stdin);
+                        with a `test` setting, also require the pushed tree to have passed it (see `passed record`)
   verify                scan an exact copy of the staged snapshot, and check the repository set-up
   ci                    verify, for CI; scans COMMIT_CHECKS_RANGE too when set
   scan-archive FILE...  scan a release archive (tar, tgz or zip) before it is published
@@ -23,12 +24,13 @@ USAGE = """usage: commit-checks MODE
   pins --list FILE --package NAME ... [--json]
                         read which release of each package every listed consumer pins
                         (read-only: no tag, no network, no edits)
+  passed record         record the working tree as having passed the repository's `test` command (call it last in a gate that ran the tests)
   open [X.Y.Z] [--owner-agreed] [--dry-run]
                         open the next version (next patch, or the one given): set the version files named in
                         `release` and rename the changelog's Unreleased heading, in one `chore(release): open X.Y.Z` commit
   release [-m SUBJECT] [--owner-agreed] [--dry-run]
                         release the open version: check the tree and origin, run scripts/verify_commit.sh, date the heading,
-                        commit, tag (message = subject), push main then the tag, and confirm the remote tag is HEAD
+                        commit, tag (message = subject), push main and the tag in one atomic push, and confirm the remote tag is HEAD
   docs-only [--since BASE [--against TIP]]
                         exit 0 when every changed file is docs (a script may skip its build and tests),
                         1 when code changed or it cannot tell, 2 when it could not run;
@@ -106,6 +108,8 @@ def _run(argv: List[str]) -> int:
         return rollout.main(argv[1:])
     if mode == "pins":
         return pinreport.main(argv[1:])
+    if mode == "passed":
+        return testgate.passed_main(argv[1:], os.getcwd())
     if mode == "open":
         return releasecmd.open_main(argv[1:], os.getcwd())
     if mode == "release":
@@ -145,9 +149,13 @@ def _run(argv: List[str]) -> int:
     elif mode == "pre-push":
         stdin_text = sys.stdin.read()
         findings += release.check_pushed_tags(checks.Context(root, conf, "range"), _pushed_refs(stdin_text))
-        for revspec in _ref_ranges(root, stdin_text):
+        ranges = _ref_ranges(root, stdin_text)
+        for revspec in ranges:
             ctx = checks.Context(root, conf, "range", revspec=revspec, message=_log_messages(root, revspec))
             findings += checks.run_mode(mode, ctx)
+        if not findings:  # the tests are the slowest step: run them only when the cheap checks passed
+            for revspec in ranges:
+                findings += checks.CHECKS["test-gate"](checks.Context(root, conf, "range", revspec=revspec))
     elif mode in ("verify", "ci"):
         findings = checks.run_mode(mode, checks.Context(root, conf, "snapshot"))
         revspec = os.environ.get("COMMIT_CHECKS_RANGE", "") if mode == "ci" else ""

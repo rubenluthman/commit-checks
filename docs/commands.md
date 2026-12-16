@@ -1,6 +1,6 @@
 # Commands
 
-`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `open`, `release`, `pins` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `passed`, `open`, `release`, `pins` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
 
 ## Opening and releasing a version
 
@@ -8,7 +8,7 @@ Both commands read the `release` block that the `versions` check reads, so no re
 
 `commit-checks open [X.Y.Z] [--owner-agreed] [--dry-run]` opens the next version: the next patch of the current one, or the version given, which must be higher. It sets every version source, raises the `release.build` number by one in its last part, renames `## [Unreleased]` to `## [X.Y.Z] - Unreleased` (or inserts that heading above the newest release when the changelog has no Unreleased section), reads every source back to check it says X.Y.Z, and commits only those files as `chore(release): open X.Y.Z`. It stops when the branch is not `main`, when one of those files has uncommitted changes, when the changelog already opens a version (an Unreleased heading, or a top heading for the current version with no date), or when the version files disagree. Other staged or changed files stay out of the commit. If the commit fails, the files are put back as they were.
 
-`commit-checks release [-m SUBJECT] [--owner-agreed] [--dry-run]` ships the open version. It stops unless: the branch is `main`, the working tree is clean, the version sources agree with the top changelog heading, that heading is undated, the tag is free locally and on `origin`, and `HEAD` equals `origin/main` after a fetch. Then it runs `scripts/verify_commit.sh` on the clean tree (a failure, or a script that changes a tracked file or `HEAD`, stops it with nothing changed), dates the heading with today's date, commits only the changelog with SUBJECT (default `chore(release): X.Y.Z`; it must be a Conventional Commits subject; a failed commit puts the heading back), makes an annotated tag whose message is that subject, pushes `main` and then the tag, and checks that the tag on `origin` points at `HEAD`. The tag is `vX.Y.Z`, or `X.Y.Z` when the repository's release tags have no `v`. To ship code with the release, commit it first and release the clean tree.
+`commit-checks release [-m SUBJECT] [--owner-agreed] [--dry-run]` ships the open version. It stops unless: the branch is `main`, the working tree is clean, the version sources agree with the top changelog heading, that heading is undated, the tag is free locally and on `origin`, and `HEAD` equals `origin/main` after a fetch. Then it runs `scripts/verify_commit.sh` on the clean tree (a failure, or a script that changes a tracked file or `HEAD`, stops it with nothing changed), dates the heading with today's date, commits only the changelog with SUBJECT (default `chore(release): X.Y.Z`; it must be a Conventional Commits subject; a failed commit puts the heading back), makes an annotated tag whose message is that subject, pushes `main` and the tag in one `git push --atomic`, so the commit never lands without the tag or the reverse, and checks that the tag on `origin` points at `HEAD`. The tag is `vX.Y.Z`, or `X.Y.Z` when the repository's release tags have no `v`. To ship code with the release, commit it first and release the clean tree.
 
 Neither command takes a version of 1.0.0 or later without `--owner-agreed`. `--dry-run` runs every check and says what it would do, and changes nothing.
 
@@ -46,6 +46,28 @@ kept out by docs_only.except: CHANGELOG.md (no other code)
 Exit 0: all commits are docs. Exit 1: some commit is code, or it cannot tell: no `docs_only` setting, `CI` set, or an empty range (a reversed or wrong ref would otherwise pass). Exit 2: BASE or TIP is not a commit, `--against` without `--since`, a missing value, an unknown or repeated argument, or a git error.
 
 The list names docs, not code: a new file type then counts as code, and the check fails closed. A list of code would fail open.
+
+## The test gate
+
+A push to the default branch must not carry a tree whose tests have not passed, and a tree that passed must not be tested twice. A repository opts in with a `test` setting in `.commit-checks.json`: its full gate command, for example `"test": "./scripts/verify_commit.sh"`. A repository without the setting behaves as before.
+
+**Recording a pass.** `scripts/commit-checks passed record` is the last step of the gate, run only after every test passed. It stores the hash of the code tree it was run on in `<git common dir>/commit-checks/passed` (the last 200 trees), never in the work tree, so linked worktrees share it and no commit carries it. The code tree is everything on disk that git does not ignore (tracked files as they are now, staged or not, plus untracked files) with every path that `docs_only` counts as docs removed, `except` honored; without a `docs_only` setting nothing is removed. Docs are left out so that another session's edit to a roadmap or other doc during a build neither spoils the pass nor forces a rerun. A pass on one tree covers a pushed tip that differs from it only in docs files. A docs file listed in `docs_only.except` counts as code, and so does an untracked source file. Recording builds the tree in a copy of the index and leaves the real index alone. It records nothing, and says so, when `docs-only` judges the working tree to be docs, because a gate that skips its tests for docs must not vouch for the tree. It exits 2 without a `test` setting. A gate that skips its tests in another way must skip the call too:
+
+```sh
+if scripts/commit-checks docs-only; then DOCS_ONLY=1; else DOCS_ONLY=0; fi
+# ... run the tests unless DOCS_ONLY ...
+scripts/commit-checks passed record   # last step, after every check passed
+```
+
+**Pushing.** After the cheap `pre-push` scans pass, each pushed range is judged on its own:
+
+1. Nothing new in the range (a tag on a known commit): allowed.
+2. The pushed tip's code tree is recorded as passed: allowed, at no cost.
+3. Every commit in the range is docs by the `docs_only` setting, judged on the pushed commits and not on the working tree, so another session's unstaged edits do not count: allowed. Without a `docs_only` setting this never applies.
+4. The working tree's code tree equals the pushed tip's code tree: `test` runs from the repository root, and the push is refused if it fails. A pass is recorded. The command is run as it is, never wrapped in `heavy-run`: the `test` command handles its own heavy steps, so the machine lock is not held through its light ones.
+5. Otherwise the push is refused: the tests would run on code that is not the pushed code. Run the gate on exactly that code, or commit or stash the other changes.
+
+CI skips the gate (`CI` is set), because CI runs its own tests. `release` carries a pass from the verified tree to the release commit when `verify_commit.sh` recorded one, since that commit changes only the dated changelog heading.
 
 ## Rolling out a release
 

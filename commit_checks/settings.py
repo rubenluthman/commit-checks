@@ -9,7 +9,7 @@ from .errors import CheckError
 
 SETTINGS_FILE = ".commit-checks.json"
 VISIBILITIES = ("private", "public", "going-public")
-KNOWN_KEYS = {"version", "commit", "source", "visibility", "email_allow", "allow", "self", "release", "links_exclude", "adr_exempt", "vale", "conventional_commits", "subject_max", "annotated_tags_from", "settings_keys", "docs_only", "binary_allow", "readme_max_lines"}
+KNOWN_KEYS = {"version", "commit", "source", "visibility", "email_allow", "allow", "self", "release", "links_exclude", "adr_exempt", "vale", "conventional_commits", "subject_max", "annotated_tags_from", "settings_keys", "docs_only", "binary_allow", "readme_max_lines", "test"}
 
 
 class Settings:
@@ -58,6 +58,8 @@ def load(root: str) -> Settings:
         v = data["readme_max_lines"]
         if not isinstance(v, int) or isinstance(v, bool) or v < 1:
             raise CheckError("settings: readme_max_lines must be a whole number of at least 1")
+    if "test" in data and (not isinstance(data["test"], str) or not data["test"].strip()):
+        raise CheckError("settings: test must be a non-empty command string")
     if "docs_only" in data:
         _validate_docs_only(data["docs_only"])
     return Settings(data)

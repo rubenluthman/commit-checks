@@ -52,6 +52,26 @@ def _verify_commit(root: str, ref: str) -> None:
         raise CheckError("not a commit: %s" % ref)
 
 
+def commit_files(root: str, commit: str) -> List[str]:
+    """Files a commit changes against its first parent (a root commit against the empty tree), sorted."""
+    parents = gitutil.run(["log", "-1", "--format=%P", commit], root).stdout.decode("utf-8", "replace").split()
+    args = ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--no-commit-id"]
+    args += [parents[0], commit] if parents else ["--root", commit]
+    return sorted(gitutil.split_z(gitutil.run(args, root).stdout))
+
+
+def pushed_docs_only(root: str, data: dict, revspec: str) -> bool:
+    """True only when the docs_only setting exists and every commit in revspec changes docs only.
+    Judged on the commits themselves, never the working tree. An empty or unreadable range is not docs."""
+    conf = data.get("docs_only")
+    if conf is None:
+        return False
+    commits = gitutil.run(["rev-list"] + revspec.split(), root).stdout.decode("utf-8", "replace").split()
+    if not commits:
+        return False
+    return all(all(is_doc(p, conf) for p in commit_files(root, c)) for c in commits)
+
+
 def classify_range(root: str, data: dict, base: str, tip: str) -> Tuple[bool, str]:
     """(True, report) only when every commit in base..tip changes docs only. Anything unclear counts as code."""
     conf = data.get("docs_only")
@@ -70,12 +90,8 @@ def classify_range(root: str, data: dict, base: str, tip: str) -> Tuple[bool, st
     kept: set = set()
     other_code = False
     for commit in commits:
-        info = gitutil.run(["log", "-1", "--format=%P%n%s", commit], root).stdout.decode("utf-8", "replace")
-        parents, _, subject = info.rstrip("\n").partition("\n")
-        first_parent = parents.split()[0] if parents.split() else None
-        args = ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--no-commit-id"]
-        args += [first_parent, commit] if first_parent else ["--root", commit]
-        files = sorted(gitutil.split_z(gitutil.run(args, root).stdout))
+        subject = gitutil.run(["log", "-1", "--format=%s", commit], root).stdout.decode("utf-8", "replace").rstrip("\n")
+        files = commit_files(root, commit)
         code = [p for p in files if not is_doc(p, conf)]
         for p in code:
             if _kept_out(p, conf):

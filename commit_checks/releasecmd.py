@@ -270,6 +270,18 @@ def _git_stream(args: List[str], root: str, timeout: int = PUSH_TIMEOUT) -> None
         raise CheckError("git %s failed (%d)" % (" ".join(args[:2]), proc.returncode))
 
 
+def _inherit_pass(root: str, verified_head: str) -> None:
+    """The verify run above passed the tree before the heading was dated. When it recorded that tree as passed,
+    the release commit (which changes only the changelog heading's date) carries the pass, so the push does not
+    run the tests again."""
+    from . import testgate
+    s = settings.load(root)
+    if not s.data.get("test"):
+        return
+    if testgate.is_recorded(root, testgate.code_tree(root, s.data, verified_head)):
+        testgate.record(root, s, testgate.code_tree(root, s.data, "HEAD"))
+
+
 def _undo(root: str, paths: List[str]) -> None:
     gitutil.run(["restore", "--staged", "--worktree", "--source=HEAD", "--"] + paths, root)
 
@@ -318,7 +330,7 @@ def release_main(argv: List[str], cwd: str) -> int:
     today = datetime.date.today().isoformat()
     dated = texts[changelog][:first.start()] + "## [%s] - %s" % (first.group(1), today) + texts[changelog][first.end():]
     if flags["--dry-run"]:
-        sys_out("would release %s: verify, date the heading %s, commit %r, tag %s, push %s and the tag" % (version, today, subject, tag, BRANCH))
+        sys_out("would release %s: verify, date the heading %s, commit %r, tag %s, push %s and the tag together (atomic)" % (version, today, subject, tag, BRANCH))
         return 0
     # Verify the clean tree, before the heading is dated: with only the changelog changed, a script that skips its
     # tests for docs-only changes would skip them here. The release commit's own hooks check the dated heading.
@@ -339,8 +351,8 @@ def release_main(argv: List[str], cwd: str) -> int:
         raise
     head_subject = _out(["log", "-1", "--format=%s", "HEAD"], root)
     gitutil.run(["tag", "-a", tag, "-m", head_subject, "HEAD"], root)
-    _git_stream(["push", ORIGIN, BRANCH], root)
-    _git_stream(["push", ORIGIN, tag], root)
+    _inherit_pass(root, head)
+    _git_stream(["push", "--atomic", ORIGIN, BRANCH, tag], root)  # the commit and its tag land together or not at all
     head = _out(["rev-parse", "HEAD"], root)
     refs = _out(["ls-remote", ORIGIN, "refs/tags/%s^{}" % tag, "refs/tags/" + tag], root, timeout=PUSH_TIMEOUT)
     remote_sha = refs.splitlines()[-1].split()[0] if refs else ""

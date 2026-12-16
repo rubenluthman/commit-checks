@@ -11,7 +11,7 @@ import re
 import subprocess
 from typing import Callable, Dict, List, Optional
 
-from . import archive, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, vale
+from . import archive, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, testgate, vale
 from .errors import CheckError, Finding
 from .settings import Settings
 
@@ -293,6 +293,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "binary-media": lambda ctx: repochecks.check_binary_media(ctx),
     "dashes-plain": lambda ctx: repochecks.check_dashes_plain(ctx),
     "verify-script": lambda ctx: repochecks.check_verify_script(ctx),
+    "test-gate": lambda ctx: testgate.check(ctx),
     "npm-installed": lambda ctx: npmchecks.check_npm_installed(ctx),
     "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings)],
     "history": lambda ctx: history.scan_history(ctx),
