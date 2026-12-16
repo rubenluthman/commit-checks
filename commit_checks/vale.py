@@ -1,4 +1,8 @@
-"""House-style check with Vale: pin-and-sync of the shared style package, then a run on tracked prose."""
+"""House-style check with Vale: the rules bundled in this release, on tracked prose.
+
+The bundled styles folder goes first on Vale's search list (`VALE_STYLES_PATH`), so it wins over a stale copy of
+HouseStyle in the repository's own `StylesPath`, which still holds grammars and any other styles. A repository with no
+`.vale.ini` gets `styles/default.ini`."""
 from __future__ import annotations
 
 import fnmatch
@@ -7,7 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 from . import gitutil
 from .errors import CheckError, Finding
@@ -17,6 +21,9 @@ VALE_VERSION = "3.30.0"  # the oldest release accepted; the workflows install ex
 VERSION_LINE = re.compile(r"vale version (\d+)\.(\d+)\.(\d+)")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 GRAMMAR_NOTICE = re.compile(r'^W101 grammar "[^"]+" is not installed')
+STYLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "styles")
+DEFAULT_CONFIG = os.path.join(STYLES, "default.ini")  # for a repository with no .vale.ini
+STYLES_PATH_LINE = re.compile(r"^[ \t]*StylesPath[ \t]*=[ \t]*(?P<path>[^\r\n]*?)[ \t]*$", re.M)
 _versions = {}
 
 
@@ -47,18 +54,55 @@ def _refuse_warnings(stderr: bytes) -> None:
             raise CheckError("vale warned: %s" % text[:200])
 
 
+def environment() -> Dict[str, str]:
+    """The environment every Vale run gets: the bundled styles first, and no configuration named by the caller."""
+    env = gitutil.clean_env()
+    env.pop("VALE_CONFIG_PATH", None)
+    env["VALE_STYLES_PATH"] = STYLES
+    return env
+
+
+def _drop_old_copy(root: str, styles: str, tracked) -> None:
+    """Delete the HouseStyle folder an earlier release downloaded into the repository, so its rules that the bundled set
+    no longer has cannot go on running. Only a folder with this check's own `.pin` stamp naming the old package, and
+    with no tracked file, is touched."""
+    old = os.path.join(styles, "HouseStyle")
+    stamp = os.path.join(old, ".pin")
+    rel = os.path.relpath(old, root).replace(os.sep, "/")
+    if os.path.islink(old) or not os.path.isfile(stamp) or any(p.startswith(rel + "/") for p in tracked):
+        return
+    with open(stamp, encoding="utf-8", errors="replace") as fh:
+        if "house-style/releases/" in fh.read():
+            shutil.rmtree(old)
+
+
+def _sync(exe: str, root: str, ini: str, tracked) -> None:
+    """Install what the repository's own configuration names (grammars, other packages); offline when nothing changed."""
+    with open(ini, encoding="utf-8") as fh:
+        text = fh.read()
+    found = STYLES_PATH_LINE.search(text)
+    if not found:
+        raise CheckError(".vale.ini has no StylesPath; set one (grammars are installed there), e.g. StylesPath = .vale/styles")
+    if "house-style/releases/" not in text:
+        _drop_old_copy(root, os.path.join(root, found.group("path")), tracked)
+    try:
+        proc = subprocess.run([exe, "sync", "--if-needed"], cwd=root, capture_output=True, timeout=_timeout(), env=environment())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CheckError("vale sync failed: %s" % exc)
+    if proc.returncode != 0:
+        raise CheckError("vale sync failed: installing grammars needs network access once")
+
+
 def check_vale(ctx) -> List[Finding]:
-    ini = os.path.join(ctx.root, ".vale.ini")
-    if not os.path.isfile(ini):
-        return []
     conf = ctx.settings.data.get("vale", {})
     globs = conf.get("globs", ["*.md"])
     exclude = conf.get("exclude", [])
     tracked = gitutil.index_paths(ctx.root)
-    with open(ini, encoding="utf-8") as fh:
-        pin = next((l.strip() for l in fh if l.startswith("Packages")), "")
-    if not pin:
-        return []  # no shared style package to pin; the repository checks its own styles itself
+    files = [p for p in tracked
+             if any(fnmatch.fnmatchcase(p, g) for g in globs) and not any(fnmatch.fnmatchcase(p, e) for e in exclude)
+             and os.path.isfile(os.path.join(ctx.root, p))]
+    if not files:
+        return []
     exe = shutil.which("vale")
     if not exe:
         if "CONTRIBUTING.md" in tracked and not os.environ.get("CI"):
@@ -72,31 +116,17 @@ def check_vale(ctx) -> List[Finding]:
             sys.stderr.write("NOTICE: %s: skipping the house style check, which CI runs (brew upgrade vale)\n" % old)
             return []
         raise CheckError("%s (brew upgrade vale)" % old)
-    styles = os.path.join(ctx.root, ".vale", "styles", "HouseStyle")
-    pin_file = os.path.join(styles, ".pin")
-    have = ""
-    if os.path.isfile(pin_file):
-        with open(pin_file, encoding="utf-8") as fh:
-            have = fh.read().strip()
-    if have != pin or not os.path.isdir(styles):
-        try:
-            proc = subprocess.run([exe, "sync"], cwd=ctx.root, capture_output=True, timeout=_timeout(), env=gitutil.clean_env())
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise CheckError("vale sync failed: %s" % exc)
-        if proc.returncode != 0 or not os.path.isdir(styles):
-            raise CheckError("vale sync failed: the house-style package needs network access once per pinned release")
-        with open(pin_file, "w", encoding="utf-8") as fh:
-            fh.write(pin + "\n")
-    files = [p for p in tracked
-             if any(fnmatch.fnmatchcase(p, g) for g in globs) and not any(fnmatch.fnmatchcase(p, e) for e in exclude)
-             and os.path.isfile(os.path.join(ctx.root, p))]
-    if not files:
-        return []
+    ini = os.path.join(ctx.root, ".vale.ini")
+    command = [exe, "--output=line"]
+    if os.path.isfile(ini):
+        _sync(exe, ctx.root, ini, tracked)
+    else:
+        command.append("--config=" + DEFAULT_CONFIG)
     out: List[Finding] = []
     for i in range(0, len(files), 200):
         batch = files[i:i + 200]
         try:
-            proc = subprocess.run([exe, "--output=line"] + batch, cwd=ctx.root, capture_output=True, timeout=_timeout(), env=gitutil.clean_env())
+            proc = subprocess.run(command + batch, cwd=ctx.root, capture_output=True, timeout=_timeout(), env=environment())
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise CheckError("vale failed: %s" % exc)
         if proc.returncode not in (0, 1):

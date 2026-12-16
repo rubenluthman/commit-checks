@@ -13,6 +13,9 @@
       "templates/*"
     ]
   },
+  "vale": {
+    "exclude": ["tests/house_style/*"]
+  },
   "docs_only": {
     "paths": [
       "*.md"

@@ -1,4 +1,4 @@
-# commit-checks
+# `commit-checks`
 
 One tested set of commit checks that every repository loads at a pinned release, instead of keeping its own copy of each check in `scripts/verify_commit.sh`.
 
@@ -25,7 +25,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | decision records | `docs/adr/` records and their index that break the format (title, `Status: Active · Date` line, four headings, no em dash); `Retired` fails, because a record that no longer applies is deleted |
 | decision record citations | In a repository with `docs/adr/`, an `ADR-NNNN` in any tracked text file (except `CHANGELOG.md`) with no record of that number. Cite another repository's record in words (`handbook decision record 0019`), or cover the line with an `allow` entry for `adr-cites` |
 | README shape | The root `README.md` with a first line that is not a level-1 heading, a badge image, a horizontal rule outside code fences, more than 100 lines (`readme_max_lines` changes the limit), or, where a `LICENSE` file exists, a last `##` section that is not the license |
-| house style | Vale alerts and warnings (all but a missing-grammar notice) from Vale 3.30.0 or later, with the pinned style package synced when its pin changes |
+| house style | Promotional and filler phrasing, em dashes and headings out of sentence case in Markdown, plus any other Vale alert or warning (all but a missing-grammar notice); see [docs/house-style.md](docs/house-style.md) |
 | versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
 | release tags | Lightweight release tags |
 | commit messages | Subjects that are not Conventional Commits |
@@ -39,7 +39,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
 ## Requirements
 
-`git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that ships with macOS works). A repository with a `.vale.ini` that loads a shared style package also needs Vale 3.30.0 or later. Nothing else.
+`git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that ships with macOS works). A repository with tracked Markdown also needs [Vale](https://vale.sh) 3.30.0 or later. Nothing else.
 
 ## Install
 
@@ -63,6 +63,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 ## Reference
 
 - [docs/checks.md](docs/checks.md): how each check scans, the verify-script rule, and what the hooks cannot stop.
+- [docs/house-style.md](docs/house-style.md): the wording rules, allowing a name, and the paragraph to copy into `CONTRIBUTING.md`.
 - [docs/settings.md](docs/settings.md): how the loader finds the pinned release, allowing a finding, and every setting.
 - [docs/commands.md](docs/commands.md): every command, opening and releasing a version, docs-only skips, roll-out and pins.
 

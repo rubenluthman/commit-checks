@@ -8,12 +8,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from unittest import mock
 
-from commit_checks import rollout
+from commit_checks import rollout, vale
 from commit_checks.pins import Pin
 from support import Base, env_for
 
+PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOADER_V1 = "#!/usr/bin/env python3\n# loader one\n"
 LOADER_V2 = "#!/usr/bin/env python3\n# loader two\n"
 SETTINGS = '{\n  "version": "%s",\n  "commit": "%s",\n  "source": "https://example.com/pkg.git",\n  "visibility": "private"\n}\n'
@@ -628,6 +630,71 @@ class TestHouseStyle(RollOutBase):
     def test_no_house_style_clone_is_an_error(self):
         self.make_consumer("alpha", vale="v0.3.4", checks=False)
         self.assertErrors(self.roll(None, pins={"house-style": "v0.3.6"}, env={"HOUSE_STYLE_PATH": os.path.join(self.tmp, "none")}))
+
+
+class TestBundledStyle(RollOutBase):
+    """A commit-checks release that carries the house style takes over from the house-style package."""
+    CHECK = ""
+    OLD = ("StylesPath = .vale/styles\n"
+           "Packages = https://github.com/acme/house-style/releases/download/v0.4.0/HouseStyle.zip\n"
+           "MinAlertLevel = error\n\n[*.md]\nBasedOnStyles = HouseStyle\n")
+    DOC = "# A Title Case Heading\n\nA blazingly fast tool " + chr(0x2014) + " truly.\n"
+
+    def bundle_release(self):
+        for path in ("commit_checks/styles/HouseStyle", "commit_checks/styles/default.ini"):
+            source, dest = os.path.join(PACKAGE, path), os.path.join(self.pkg, path)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copytree(source, dest) if os.path.isdir(source) else shutil.copy(source, dest)
+        git(self.pkg, "add", "-A")
+        git(self.pkg, "commit", "-q", "-m", "release with the house style")
+        git(self.pkg, "tag", "-a", "v1.2.0", "-m", "v1.2.0")
+        git(self.pkg, "push", "-q", "origin", "main", "--tags")
+
+    def consumer(self, ini=OLD, tag="v1.1.0"):
+        root = self.make_consumer("alpha", tag=tag, loader=LOADER_V2, packages=["commit-checks", "house-style"])
+        write(os.path.join(root, ".vale.ini"), ini)
+        write(os.path.join(root, ".gitignore"), ".vale/\n")
+        write(os.path.join(root, "doc.md"), self.DOC)
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: vale")
+        return root
+
+    def findings(self, root):
+        ctx = types.SimpleNamespace(root=root, settings=types.SimpleNamespace(data={}), allowed=lambda f: False)
+        return sorted((f.path, f.line, f.detail) for f in vale.check_vale(ctx))
+
+    def test_two_pins_become_one_with_the_same_findings(self):
+        self.bundle_release()
+        root = self.consumer()
+        # What the old pin found: the style as a downloaded package in the styles folder, run by vale itself.
+        shutil.copytree(os.path.join(PACKAGE, "commit_checks/styles/HouseStyle"), os.path.join(root, ".vale/styles/HouseStyle"))
+        old = subprocess.run(["vale", "--output=line", "doc.md"], cwd=root, capture_output=True, text=True,
+                             env=dict(os.environ, VALE_STYLES_PATH=""))
+        start = self.head(root)
+        self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.2.0", "house-style": "v0.3.6"}))
+        self.assertEqual(git(root, "log", "--format=%s", start + "..HEAD"), "ci: load the shared commit checks at v1.2.0")
+        self.assertNotIn("house-style", read(os.path.join(root, ".vale.ini")))
+        self.assertEqual(read(os.path.join(root, ".vale.ini")), "".join(
+            line for line in self.OLD.splitlines(True) if not line.startswith("Packages")))
+        shutil.rmtree(os.path.join(root, ".vale"))
+        new = self.findings(root)
+        was = [vale.LINE.match(line) for line in old.stdout.splitlines()]
+        self.assertEqual([(f[0], f[1], f[2].split(":")[0]) for f in new],
+                         sorted((m.group("file"), int(m.group("line")), m.group("rule")) for m in was))
+        self.assertGreaterEqual(len(new), 2)
+
+    def test_another_package_on_the_line_is_kept(self):
+        self.bundle_release()
+        root = self.consumer(self.OLD.replace("Packages = ", "Packages = Microsoft, "))
+        self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.2.0"}))
+        self.assertIn("\nPackages = Microsoft\n", read(os.path.join(root, ".vale.ini")))
+
+    def test_a_release_without_the_style_leaves_the_line_and_moves_both_pins(self):
+        root = self.consumer(self.OLD.replace("v0.4.0", "v0.3.4"), tag="v1.0.0")
+        start = self.head(root)
+        self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.1.0", "house-style": "v0.3.6"}))
+        self.assertEqual(read(os.path.join(root, ".vale.ini")), self.OLD.replace("v0.4.0", "v0.3.6"))
+        self.assertEqual(len(git(root, "log", "--format=%s", start + "..HEAD").splitlines()), 2)
 
 
 class TestWorkflowTemplateCopy(RollOutBase):

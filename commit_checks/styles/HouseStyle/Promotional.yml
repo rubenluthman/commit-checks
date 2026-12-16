@@ -1,0 +1,29 @@
+extends: existence
+message: "'%s' is promotional or generic phrasing. Name the concrete property or behavior instead; claims of quality without evidence do not belong in project documentation."
+level: error
+ignorecase: true
+scope: text
+tokens:
+  - seamless
+  - seamlessly
+  - cutting-edge
+  - game-changers?
+  - game-changing
+  - revolutionary
+  - revolutioni[sz]e[ds]?
+  - revolutioni[sz]ing
+  - groundbreaking
+  - unleash(e[sd])?
+  - unleashing
+  - world-class
+  - state-of-the-art
+  - blazing
+  - robust solutions?
+  - best-in-class
+  - game changers?
+  - state of the art
+  - cutting edge
+  - world class
+  - best in class
+  - ground-breaking
+  - blazingly

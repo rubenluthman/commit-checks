@@ -253,6 +253,22 @@ def _verified_tag(repo: str, tag: str) -> str:
     return commit
 
 
+# A release that has this file carries the house style itself, so a consumer no longer loads the style package.
+BUNDLED_STYLE = "commit_checks/styles/HouseStyle/meta.json"
+PACKAGES_LINE = re.compile(r"^Packages[ \t]*=(?P<value>[^\r\n]*)(?P<end>\r?\n|\Z)", re.M)
+
+
+def _without_house_style(text: str) -> str:
+    """`.vale.ini` with the house-style package taken out of its `Packages` line, and the line itself if that empties it."""
+    def edit(match):
+        entries = [e.strip() for e in match.group("value").split(",")]
+        kept = [e for e in entries if "/house-style/releases/download/" not in e]
+        if len(kept) == len(entries):
+            return match.group(0)
+        return "Packages = %s%s" % (", ".join(kept), match.group("end")) if any(kept) else ""
+    return PACKAGES_LINE.sub(edit, text)
+
+
 class CommitChecksPin(PinType):
     name = "commit-checks"
     SETTINGS = ".commit-checks.json"
@@ -363,6 +379,14 @@ class CommitChecksPin(PinType):
         if script is not None:
             files[VERIFY_SCRIPT] = script
             notes.append("wrapped %s in main()" % VERIFY_SCRIPT)
+        ini = os.path.join(root, ".vale.ini")
+        if os.path.isfile(ini) and target.read_at(target.commit, BUNDLED_STYLE) is not None:
+            with open(ini, "rb") as fh:
+                before = fh.read().decode("utf-8", errors="surrogateescape")
+            after = _without_house_style(before)
+            if after != before:
+                files[".vale.ini"] = after.encode("utf-8", errors="surrogateescape")
+                notes.append("removed the house-style package from .vale.ini; the release carries the house style")
         pin = Pin("update" if files else "current", old_tag, files, notes)
         if script is not None:
             pin.body = ("%s now runs its body from main(), so an edit to the file during a run\n"

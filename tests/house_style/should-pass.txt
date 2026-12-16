@@ -1,0 +1,3 @@
+A spaced en dash – like this – is correct.
+
+## Bad Title Case Heading

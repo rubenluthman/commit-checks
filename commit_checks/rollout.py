@@ -27,7 +27,7 @@ from . import gitutil
 from .errors import CheckError
 from . import pinreport
 from .consumerlist import Consumers, load_list, not_found_text, not_listed_text
-from .pins import LOADER_FILE, PIN_TYPES, Pin, PinType, Target
+from .pins import BUNDLED_STYLE, LOADER_FILE, PIN_TYPES, Pin, PinType, Target
 
 OK = {"updated", "would update", "current", "local", "range", "waits"}
 VERIFY_TIMEOUT = 4 * 3600  # a consumer's verification script and each of its commits, not counting waits for the lock
@@ -312,6 +312,10 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
     if not os.path.isdir(root):
         return Result(name, "blocked", "folder not found")
     try:
+        # A commit-checks release that carries the house style removes that pin itself, in its own commit.
+        if "commit-checks" not in held and any(
+                p.name == "commit-checks" and t.read_at(t.commit, BUNDLED_STYLE) is not None for p, t in pins):
+            pins = [x for x in pins if x[0].name != "house-style"]
         if os.path.realpath(gitutil.toplevel(root)) != os.path.realpath(root):
             return Result(name, "blocked", "not the root of a git repository")
         problems = [not_found_text(p.name) for p, _t in pins if not p.detect(root, entry)] + undeclared(root, others or [])

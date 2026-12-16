@@ -19,9 +19,8 @@ STYLE_RULE = "extends: existence\nmessage: \"Avoid '%s'.\"\nlevel: error\nignore
 
 def vale_repo(test, **kw):
     r = test.repo(**kw)
-    r.write(".vale.ini", "StylesPath = .vale/styles\nMinAlertLevel = suggestion\nPackages = fake-pin-1\n\n[*.{md,txt}]\nBasedOnStyles = HouseStyle\n")
-    r.write(".vale/styles/HouseStyle/Banned.yml", STYLE_RULE)
-    r.write(".vale/styles/HouseStyle/.pin", "Packages = fake-pin-1\n")
+    r.write(".vale.ini", "StylesPath = .vale/styles\nMinAlertLevel = suggestion\n\n[*.{md,txt}]\nBasedOnStyles = Local\n")
+    r.write(".vale/styles/Local/Banned.yml", STYLE_RULE)
     r.git("add", ".vale.ini")
     return r
 
@@ -39,17 +38,53 @@ class ValeTests(Base):
         r.stage("a.md", "This is fine.\n")
         self.assertPasses(r.run("verify"))
 
-    def test_no_vale_config_means_no_check(self):
+    def test_a_repository_without_a_vale_config_gets_the_house_style_on_markdown(self):
         r = self.repo()
-        r.stage("a.md", "foo" + "bar\n")
+        dash = "A word " + chr(0x2014) + " and more.\n"
+        r.stage("docs/a.md", dash)
+        proc = r.run("verify")
+        self.assertBlocks(proc, "FAIL vale: docs/a.md:1")
+        self.assertIn("HouseStyle.Dashes", proc.stderr)
+
+    def test_a_repository_without_a_vale_config_passes_clean_markdown_and_leaves_other_files(self):
+        r = self.repo()
+        r.stage("a.md", "A clean sentence.\n")
+        r.stage("a.txt", "A seamless sentence.\n")
         self.assertPasses(r.run("verify"))
 
-    def test_an_ini_without_a_shared_package_is_skipped(self):
+    def test_a_config_without_a_shared_package_runs_its_own_styles(self):
         r = vale_repo(self)
-        r.write(".vale.ini", "StylesPath = .\n\n[*.md]\nBasedOnStyles = HouseStyle\n")
-        r.git("add", ".vale.ini")
         r.stage("a.md", "foo" + "bar\n")
-        self.assertPasses(r.run("verify"))
+        self.assertBlocks(r.run("verify"), "Local.Banned")
+
+    def _old_copy(self, stamp):
+        r = vale_repo(self)
+        r.write(".vale.ini", "StylesPath = .vale/styles\nMinAlertLevel = error\n\n[*.md]\nBasedOnStyles = HouseStyle\n")
+        r.git("add", ".vale.ini")
+        r.write(".vale/styles/HouseStyle/Promotional.yml", STYLE_RULE)  # the same name as a bundled rule
+        r.write(".vale/styles/HouseStyle/Removed.yml", STYLE_RULE)  # a rule the bundled set no longer has
+        if stamp:
+            r.write(".vale/styles/HouseStyle/.pin", stamp)
+        r.stage("a.md", "A seamless foo" + "bar.\n")
+        return r, r.run("verify")
+
+    def test_the_bundled_rules_win_over_a_same_named_rule_in_the_repository(self):
+        _r, proc = self._old_copy("")
+        self.assertBlocks(proc, "HouseStyle.Promotional: 'seamless'")
+        self.assertIn("HouseStyle.Removed", proc.stderr)  # no stamp: not ours to delete
+
+    def test_the_old_downloaded_copy_is_removed_so_its_extra_rules_stop_running(self):
+        r, proc = self._old_copy("Packages = https://github.com/acme/house-style/releases/download/v0.4.0/HouseStyle.zip\n")
+        self.assertBlocks(proc, "HouseStyle.Promotional: 'seamless'")
+        self.assertNotIn("Removed", proc.stderr)
+        self.assertFalse(os.path.exists(r.path(".vale/styles/HouseStyle")))
+
+    def test_a_config_without_a_styles_path_is_an_error(self):
+        r = vale_repo(self)
+        r.write(".vale.ini", "[*.md]\nBasedOnStyles = HouseStyle\n")
+        r.git("add", ".vale.ini")
+        r.stage("a.md", "fine\n")
+        self.assertErrors(r.run("verify"), "no StylesPath")
 
     def test_globs_and_excludes(self):
         r = vale_repo(self)
@@ -60,7 +95,7 @@ class ValeTests(Base):
         r.settings(vale={"globs": ["*.md", "*.txt"], "exclude": ["docs/*"]})
         self.assertBlocks(r.run("verify"), "a.txt")
 
-    def _with_fake_vale(self, r, body, env=None, version="3.30.0", answer=None):
+    def _with_fake_vale(self, r, body, env=None, version="3.30.0", answer=None, sync="exit 0"):
         d = fake_gitleaks_dir(None)
         self.addCleanup(shutil.rmtree, d, True)
         os.symlink(GITLEAKS, os.path.join(d, "gitleaks"))
@@ -68,7 +103,8 @@ class ValeTests(Base):
             p = os.path.join(d, "vale")
             with open(p, "w") as fh:
                 answer = answer or 'echo "vale version %s"' % version
-                fh.write('#!/bin/sh\nif [ "$1" = --version ]; then %s; exit; fi\n%s\n' % (answer, body))
+                fh.write('#!/bin/sh\nif [ "$1" = --version ]; then %s; exit; fi\nif [ "$1" = sync ]; then %s; fi\n%s\n'
+                         % (answer, sync, body))
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         return r.run("verify", path=path_with(d), env=env)
 
@@ -93,11 +129,10 @@ class ValeTests(Base):
         self.assertIn("NOTICE", proc.stderr)
         self.assertErrors(self._with_fake_vale(r, None, env={"CI": "1"}), "vale is not installed")
 
-    def test_a_changed_pin_triggers_a_failing_sync(self):
+    def test_a_failing_sync_is_an_error(self):
         r = vale_repo(self)
-        r.write(".vale/styles/HouseStyle/.pin", "Packages = something-else\n")
         r.stage("a.md", "fine\n")
-        self.assertErrors(self._with_fake_vale(r, "exit 1"), "vale sync failed")
+        self.assertErrors(self._with_fake_vale(r, "exit 0", sync="exit 1"), "vale sync failed")
 
     def test_a_crash_is_an_error(self):
         r = vale_repo(self)

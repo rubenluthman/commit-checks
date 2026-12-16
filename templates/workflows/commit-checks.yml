@@ -26,7 +26,6 @@ jobs:
           tar -xzf gitleaks.tar.gz gitleaks
           sudo mv gitleaks /usr/local/bin/gitleaks
       - name: Install Vale 3.30.0
-        if: hashFiles('.vale.ini') != ''
         run: |
           curl -sSfL -o vale.tar.gz https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_Linux_64-bit.tar.gz
           echo "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819  vale.tar.gz" | sha256sum -c -

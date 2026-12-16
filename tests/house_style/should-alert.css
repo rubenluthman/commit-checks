@@ -1,0 +1,2 @@
+/* A comment @@EMDASH@@ here. */
+.note::after { content: "a @@EMDASH@@ b"; }
