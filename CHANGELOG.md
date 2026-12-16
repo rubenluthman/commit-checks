@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.22] - Unreleased
+## [0.7.22] - 2026-12-16
 
 - New setting `test`, the repository's full gate command: `pre-push` refuses a push whose code has not passed it, and `commit-checks passed record`, run last in the gate, records a pass. See [The test gate](docs/commands.md#the-test-gate).
 - `release` pushes the release commit and its tag in one atomic push, so neither lands without the other.
