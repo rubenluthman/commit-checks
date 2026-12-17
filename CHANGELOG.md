@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.10.0] - Unreleased
+
 ## [0.9.0] - 2026-12-16
 
 - Decision records may live in `docs/decisions/NNN-title.md`, cited as `D-NNN`; `docs/adr/` with `ADR-NNNN` is checked as before, and having both folders fails. New command `decisions rename`, a dry run unless `--apply`, moves a repository's records and rewrites their citations. See [Renaming decision records](docs/commands.md#renaming-decision-records).
