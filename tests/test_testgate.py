@@ -5,7 +5,7 @@ import stat
 import subprocess
 import tempfile
 
-from support import Base, fake_gitleaks_dir, path_with
+from support import Base, fake_bin_dir, path_with
 
 ZERO = "0" * 40
 NOCI = {"CI": ""}  # the gate skips CI runs, so these tests clear it
@@ -142,9 +142,8 @@ class PrePushGateTests(GateBase):
         self.assertEqual(self.runs(), 0)
 
     def test_the_command_runs_directly_even_when_heavy_run_is_on_the_path(self):
-        d = fake_gitleaks_dir(None)
+        d = fake_bin_dir()
         self.addCleanup(shutil.rmtree, d, True)
-        os.symlink(shutil.which("gitleaks"), os.path.join(d, "gitleaks"))
         log = os.path.join(self.marks, "heavy")
         script = os.path.join(d, "heavy-run")
         with open(script, "w") as fh:

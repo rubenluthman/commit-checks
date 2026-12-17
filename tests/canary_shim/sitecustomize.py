@@ -10,6 +10,6 @@ if os.environ.get("COMMIT_CHECKS_CANARY") == "1":
     def _nothing(*_args, **_kwargs):
         return []
 
-    engine.run_gitleaks = _nothing
+    engine.run_betterleaks = _nothing
     for _name in list(checks.CHECKS):
         checks.CHECKS[_name] = _nothing

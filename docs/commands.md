@@ -1,6 +1,10 @@
 # Commands
 
-`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `passed`, `open`, `release`, `pins`, `decisions rename` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+`scripts/commit-checks MODE`, where MODE is `pre-commit`, `commit-msg FILE`, `pre-push`, `verify`, `ci`, `scan-archive FILE...`, `history`, `docs-only`, `passed`, `open`, `release`, `pins`, `install-tools`, `decisions rename` or `roll-out`. `scan-archive` checks a tarball or zip before it is published, and also flags source maps and secret file names. `history` scans every commit, message, author address and tag; run it before a repository becomes public. Exit code 0 is a pass, 1 means findings, 2 means the check could not run.
+
+## Installing the scanner
+
+`install-tools` downloads the pinned betterleaks release for this platform, checks its SHA-256, unpacks only the binary, runs its `version`, and moves it to `<tools folder>/betterleaks/2.0.3/betterleaks` in one step. Any failure leaves nothing there; an installed, correct binary is left alone. Run it once per machine and after each release that changes the pin; `scripts/install-hooks.sh` and the CI workflows run it. A scan of a large repository's full history (`history`) can use about 1 GB, so run it as one heavy job.
 
 ## Renaming decision records
 

@@ -1,23 +1,26 @@
-"""The scanning engine: gitleaks, run so that no failure looks like a pass.
+"""The scanning engine: betterleaks, run so that no failure looks like a pass.
 
-Rules: the tool must exist and be the pinned version; it must finish before the timeout; it must
-write a report we can parse; and the exit code and the report must agree. Anything else is an error.
+Rules: the tool must be the pinned binary that `install-tools` installed; it must finish before the timeout; it must
+write a report we can parse and that says the scan completed; and the exit code, the report and stderr must agree.
+Anything else is an error.
 """
 from __future__ import annotations
 
 import json
 import os
-import shutil
+import re
 import subprocess
 import tempfile
 from typing import List, Optional
 
-from . import gitutil, rules
+from . import gitutil, rules, tools
 from .errors import CheckError, Finding
 
-GITLEAKS_VERSION = "8.30.1"
+BETTERLEAKS_VERSION = tools.BETTERLEAKS_VERSION
 LEAKS_EXIT = 2
 DEFAULT_TIMEOUT = 600
+LEAKS_LINE = re.compile(r"^(?:\S+ )?WRN leaks found: \d+$")  # e.g. "11:38AM WRN leaks found: 1"
+GIT_DIFF = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
 _version_ok = {}
 
 
@@ -32,99 +35,128 @@ def timeout_seconds() -> int:
     return value
 
 
-def find_gitleaks() -> str:
-    exe = shutil.which("gitleaks")
-    if not exe:
-        raise CheckError("gitleaks is not installed (brew install gitleaks); version %s is required" % GITLEAKS_VERSION)
+def find_betterleaks() -> str:
+    exe = tools.tool_path("betterleaks")
+    if not os.path.isfile(exe):
+        raise CheckError("betterleaks %s is not installed at %s; run scripts/commit-checks install-tools" % (BETTERLEAKS_VERSION, exe))
     if exe not in _version_ok:
         try:
             proc = subprocess.run([exe, "version"], capture_output=True, timeout=30, env=gitutil.clean_env())
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise CheckError("gitleaks would not report its version: %s" % exc)
+            raise CheckError("betterleaks would not report its version: %s" % exc)
         found = proc.stdout.decode("utf-8", "replace").strip().lstrip("v")
-        if proc.returncode != 0 or found != GITLEAKS_VERSION:
-            raise CheckError("gitleaks %s is required, found %r" % (GITLEAKS_VERSION, found[:40]))
+        if proc.returncode != 0 or found != BETTERLEAKS_VERSION:
+            raise CheckError("betterleaks %s is required, found %r" % (BETTERLEAKS_VERSION, found[:40]))
         _version_ok[exe] = True
     return exe
 
 
-def run_gitleaks(kind: str, target: str, cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]] = None,
-                 profile: str = "package") -> List[dict]:
-    """Run one gitleaks scan. kind is 'dir' or 'git'. Returns raw report entries (possibly none)."""
-    exe = find_gitleaks()
-    if kind == "dir" and not os.path.isdir(target):
-        raise CheckError("scan target is missing: " + target)  # gitleaks itself exits 0 here
+def _read_report(path: str) -> List[dict]:
+    if not os.path.isfile(path):
+        raise CheckError("betterleaks wrote no report")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            report = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise CheckError("betterleaks report is unreadable: %s" % exc)
+    if not isinstance(report, dict) or report.get("schema_version") != "1":
+        raise CheckError("betterleaks report has an unexpected shape")
+    entries, scan = report.get("findings"), report.get("scan")
+    if not isinstance(entries, list) or not isinstance(scan, dict):
+        raise CheckError("betterleaks report has an unexpected shape")
+    if scan.get("state") != "complete":
+        raise CheckError("betterleaks did not complete the scan (state %r)" % str(scan.get("state"))[:40])
+    if scan.get("betterleaks_version") != BETTERLEAKS_VERSION:
+        raise CheckError("betterleaks report is from version %r, not %s" % (str(scan.get("betterleaks_version"))[:40], BETTERLEAKS_VERSION))
+    if scan.get("num_findings") != len(entries):
+        raise CheckError("betterleaks report counts %r findings but lists %d" % (scan.get("num_findings"), len(entries)))
+    return entries
+
+
+def run_betterleaks(kind: str, target: Optional[str], cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]] = None,
+                    profile: str = "package", stdin: Optional[bytes] = None) -> List[dict]:
+    """Run one scan. kind is 'fs', 'git' or 'stdin'. Returns raw report entries (possibly none)."""
+    exe = find_betterleaks()
+    if kind == "fs" and not os.path.isdir(target or ""):
+        raise CheckError("scan target is missing: %s" % target)
     timeout = timeout_seconds()
     with tempfile.TemporaryDirectory(prefix="commit-checks-") as tmp:
         config = os.path.join(tmp, "config.toml")
         with open(config, "w", encoding="utf-8") as fh:
             fh.write(rules.build_config(private_names, profile))
-        empty = os.path.join(tmp, "no-ignore")
-        os.mkdir(empty)
         report = os.path.join(tmp, "report.json")
-        cmd = [exe, kind, "--config", config, "--report-format", "json", "--report-path", report,
-               "--exit-code", str(LEAKS_EXIT), "--log-level", "error", "--no-banner", "--no-color",
-               "--ignore-gitleaks-allow", "--gitleaks-ignore-path", empty] + list(extra or []) + [target]
+        cmd = [exe, kind, "--config", config, "-o", report, "--exit-code", str(LEAKS_EXIT), "--log-level", "warn",
+               "--silent", "--no-banner", "--no-color", "--no-allow-signatures"] + list(extra or []) + ([target] if target else [])
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=gitutil.clean_env())
+            proc = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, timeout=timeout, env=gitutil.clean_env())
         except subprocess.TimeoutExpired:
-            raise CheckError("gitleaks did not finish within %d seconds" % timeout)
+            raise CheckError("betterleaks did not finish within %d seconds" % timeout)
         except OSError as exc:
-            raise CheckError("gitleaks could not start: %s" % exc)
+            raise CheckError("betterleaks could not start: %s" % exc)
         rc = proc.returncode
+        err = proc.stderr.decode("utf-8", "replace")
         if rc not in (0, LEAKS_EXIT):
-            err = proc.stderr.decode("utf-8", "replace").strip()[-300:]
-            raise CheckError("gitleaks failed (exit %d): %s" % (rc, err))
-        if not os.path.isfile(report):
-            raise CheckError("gitleaks wrote no report")
-        try:
-            with open(report, encoding="utf-8") as fh:
-                entries = json.load(fh)
-        except (OSError, ValueError) as exc:
-            raise CheckError("gitleaks report is unreadable: %s" % exc)
-        if not isinstance(entries, list):
-            raise CheckError("gitleaks report has an unexpected shape")
+            raise CheckError("betterleaks failed (exit %d): %s" % (rc, err.strip()[-300:]))
+        # Skipped blobs, archives and tree budgets show only as a warning here, so any other line is an error.
+        for line in err.splitlines():
+            if line.strip() and not LEAKS_LINE.match(line.strip()):
+                raise CheckError("betterleaks said something unexpected: %s" % line.strip()[:300])
+        entries = _read_report(report)
         if rc == 0 and entries:
-            raise CheckError("gitleaks reported findings but exited cleanly")
+            raise CheckError("betterleaks reported findings but exited cleanly")
         if rc == LEAKS_EXIT and not entries:
-            raise CheckError("gitleaks reported a leak exit code but no findings")
+            raise CheckError("betterleaks reported a leak exit code but no findings")
         return entries
 
 
-def run_both(kind: str, target: str, cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]] = None) -> List[dict]:
+def run_both(kind: str, target: Optional[str], cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]] = None,
+             stdin: Optional[bytes] = None) -> List[dict]:
     """The default rules, then the package rules (see rules.build_config)."""
     entries = []  # type: List[dict]
     for profile in ("default", "package"):
-        entries += run_gitleaks(kind, target, cwd, private_names, extra, profile)
+        entries += run_betterleaks(kind, target, cwd, private_names, extra, profile, stdin)
     return entries
+
+
+def _dig(entry: dict, section: str, field: str):
+    value = entry.get(section)
+    return value.get(field) if isinstance(value, dict) else None
 
 
 def to_findings(entries: List[dict], base: Optional[str]) -> List[Finding]:
     out = []
     for entry in entries:
-        if not isinstance(entry, dict) or "RuleID" not in entry:
-            raise CheckError("gitleaks report entry has an unexpected shape")
-        path = str(entry.get("File", ""))
+        if not isinstance(entry, dict) or not entry.get("rule_id"):
+            raise CheckError("betterleaks report entry has an unexpected shape")
+        path = str(_dig(entry, "location", "path") or "")
         if base and path.startswith(base.rstrip("/") + "/"):
             path = path[len(base.rstrip("/")) + 1:]
-        rule = str(entry["RuleID"])
-        text = str(entry.get("Secret") or entry.get("Match") or "")
-        if rules.builtin_allowed(rule, text):
+        rule = str(entry["rule_id"])
+        full = str(_dig(entry, "match", "full") or "")
+        text = str(_dig(entry, "match", "value") or full)
+        if rules.builtin_allowed(rule, text) or rules.is_plist_key_noise(rule, full):
             continue
-        out.append(Finding(rules.category(rule), path, int(entry.get("StartLine") or 0), rule, rule, text))
+        line = _dig(entry, "location", "start_line")
+        out.append(Finding(rules.category(rule), path, line if isinstance(line, int) else 0, rule, rule, text))
     return out
 
 
 def scan_dir(directory: str, private_names: Optional[List[str]]) -> List[Finding]:
-    return to_findings(run_both("dir", directory, directory, private_names), directory)
+    return to_findings(run_both("fs", directory, directory, private_names), directory)
 
 
 def scan_staged(root: str, private_names: Optional[List[str]]) -> List[Finding]:
-    return to_findings(run_both("git", root, root, private_names, ["--staged", "--pre-commit"]), root)
+    diff = gitutil.run(GIT_DIFF, root).stdout  # git's own diff, so a moved line is read as git shows it
+    return to_findings(run_both("stdin", None, root, private_names, ["--git-diff"], diff), root)
 
 
 def scan_range(root: str, revspec: str, private_names: Optional[List[str]]) -> List[Finding]:
-    return to_findings(run_both("git", root, root, private_names, ["--log-opts", revspec]), root)
+    ids = gitutil.run(["rev-list"] + revspec.split(), root).stdout
+    with tempfile.TemporaryDirectory(prefix="commit-checks-list-") as tmp:
+        listing = os.path.join(tmp, "commits")
+        with open(listing, "wb") as fh:
+            fh.write(ids)
+        return to_findings(run_both("git", root, root, private_names, ["--commit-list-file", listing, "--allow-external-objects"]), root)
 
 
 def scan_text(label: str, text: str, private_names: Optional[List[str]]) -> List[Finding]:
@@ -132,5 +164,5 @@ def scan_text(label: str, text: str, private_names: Optional[List[str]]) -> List
     with tempfile.TemporaryDirectory(prefix="commit-checks-text-") as tmp:
         with open(os.path.join(tmp, "text.txt"), "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write(text)
-        found = to_findings(run_both("dir", tmp, tmp, private_names), tmp)
+        found = to_findings(run_both("fs", tmp, tmp, private_names), tmp)
     return [f._replace(path=label) for f in found]

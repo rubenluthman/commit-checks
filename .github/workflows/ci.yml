@@ -21,20 +21,14 @@ jobs:
           # The system python3 is the 3.9 that runs the hooks on a Mac.
           - os: macos-latest
             python: system
-            gitleaks: darwin_arm64
-            sha: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
             vale: macOS_arm64
             valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
           - os: ubuntu-latest
             python: "3.13"
-            gitleaks: linux_x64
-            sha: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
             vale: Linux_64-bit
             valesha: 7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
           - os: macos-latest
             python: "3.13"
-            gitleaks: darwin_arm64
-            sha: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
             vale: macOS_arm64
             valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
     name: test (${{ matrix.os }}, ${{ matrix.python }} python)
@@ -56,22 +50,16 @@ jobs:
       - name: Require Python 3.9
         if: matrix.python == 'system'
         run: python3 -c 'import sys; print(sys.version); assert sys.version_info[:2] == (3, 9)'
-      - name: Install gitleaks 8.30.1
-        run: |
-          curl -sSfL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_${{ matrix.gitleaks }}.tar.gz"
-          echo "${{ matrix.sha }}  gitleaks.tar.gz" > gitleaks.sha256
-          shasum -a 256 -c gitleaks.sha256
-          tar -xzf gitleaks.tar.gz gitleaks
-          mkdir -p "$HOME/bin" && mv gitleaks "$HOME/bin/gitleaks"
-          echo "$HOME/bin" >> "$GITHUB_PATH"
-          rm -f gitleaks.tar.gz gitleaks.sha256
+      - name: Install betterleaks
+        run: PYTHONPATH=. python3 -B -m commit_checks install-tools
       - name: Install Vale 3.30.0
         run: |
           curl -sSfL -o vale.tar.gz "https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_${{ matrix.vale }}.tar.gz"
           echo "${{ matrix.valesha }}  vale.tar.gz" > vale.sha256
           shasum -a 256 -c vale.sha256
           tar -xzf vale.tar.gz vale
-          mv vale "$HOME/bin/vale"
+          mkdir -p "$HOME/bin" && mv vale "$HOME/bin/vale"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
           rm -f vale.tar.gz vale.sha256
       - name: Tests
         run: python3 -B -m unittest discover -s tests -q

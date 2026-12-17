@@ -14,7 +14,11 @@ import warnings
 
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM = os.path.join(PKG, "tests", "canary_shim")
-GITLEAKS = shutil.which("gitleaks")
+sys.path.insert(0, PKG)
+from commit_checks import tools  # noqa: E402
+
+TOOLS_DIR = tools.tools_dir()  # the real one: env_for passes it on, since the suite strips COMMIT_CHECKS*
+BETTERLEAKS = tools.tool_path("betterleaks")
 
 _rng = random.Random(20261119)
 
@@ -83,10 +87,11 @@ def conflict_marker(c="<"):
 
 
 def env_for(extra=None, canary=False, names_file=None, path=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITLEAKS", "COMMIT_CHECKS", "CI", "GITHUB_", "RUNNER_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITLEAKS", "BETTERLEAKS", "COMMIT_CHECKS", "CI", "GITHUB_", "RUNNER_"))}
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["PYTHONPATH"] = PKG + (os.pathsep + SHIM if canary else "")
+    env["COMMIT_CHECKS_TOOLS_DIR"] = TOOLS_DIR
     env["COMMIT_CHECKS_PRIVATE_NAMES_FILE"] = names_file or os.path.join(tempfile.gettempdir(), "commit-checks-no-such-list")
     if canary:
         env["COMMIT_CHECKS_CANARY"] = "1"
@@ -162,19 +167,39 @@ class Repo:
             pass
 
 
-def fake_gitleaks_dir(script_body):
-    """A folder holding a fake gitleaks (a shell script) plus git and python, for failure-mode tests."""
+def fake_bin_dir():
+    """A folder holding git and python, for tests that put fake tools on a restricted PATH."""
     d = tempfile.mkdtemp(prefix="cc-fakebin-")
     for tool in ("git", "python3"):
         real = shutil.which(tool)
         os.symlink(real, os.path.join(d, tool))
     os.symlink(sys.executable, os.path.join(d, "python"))
+    return d
+
+
+def fake_tools_dir(script_body, version=tools.BETTERLEAKS_VERSION):
+    """A tools folder holding a fake betterleaks (a shell script), for failure-mode tests; None leaves it empty."""
+    d = tempfile.mkdtemp(prefix="cc-faketools-")
     if script_body is not None:
-        p = os.path.join(d, "gitleaks")
+        p = os.path.join(d, "betterleaks", version, "betterleaks")
+        os.makedirs(os.path.dirname(p))
         with open(p, "w") as fh:
             fh.write("#!/bin/sh\n" + script_body + "\n")
         os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
     return d
+
+
+def fake_scanner(findings="[]", state="complete", version=tools.BETTERLEAKS_VERSION, count=None, exit_code=0,
+                 stderr="", report=None, pre=""):
+    """A fake betterleaks that writes a v2 report to its -o path (or the raw `report` text) and exits with exit_code."""
+    if report is None:
+        n = count if count is not None else len(json.loads(findings))
+        report = json.dumps({"schema_version": "1", "findings": json.loads(findings),
+                             "scan": {"state": state, "betterleaks_version": version, "num_findings": n}})
+    return ("if [ \"$1\" = version ]; then echo %s; exit 0; fi\n%s"
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\n"
+            "printf '%%s' '%s' > \"$out\"\n%sexit %d"
+            % (tools.BETTERLEAKS_VERSION, pre, report, ("echo '%s' >&2\n" % stderr) if stderr else "", exit_code))
 
 
 def path_with(fake_dir):
@@ -189,8 +214,8 @@ class Base(unittest.TestCase):
         warnings.filterwarnings("error", category=ResourceWarning)  # the runner restores its filters after the run
         before = len(_leaks)
         self.addCleanup(self._check_nothing_left_open, before)
-        if not GITLEAKS:
-            self.fail("gitleaks is not installed; the suite cannot run")
+        if not os.path.isfile(BETTERLEAKS):
+            self.fail("betterleaks is not installed at %s; run scripts/commit-checks install-tools" % BETTERLEAKS)
         self.repos = []
 
     def repo(self, *a, **kw):

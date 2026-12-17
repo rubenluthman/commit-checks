@@ -8,7 +8,7 @@ import tempfile
 import zipfile
 from unittest import mock
 
-from support import Base, GITLEAKS, fake_keys, fake_gitleaks_dir, path_with
+from support import Base, fake_keys, fake_bin_dir, path_with
 
 from commit_checks import vale
 from commit_checks.errors import CheckError
@@ -96,9 +96,8 @@ class ValeTests(Base):
         self.assertBlocks(r.run("verify"), "a.txt")
 
     def _with_fake_vale(self, r, body, env=None, version="3.30.0", answer=None, sync="exit 0"):
-        d = fake_gitleaks_dir(None)
+        d = fake_bin_dir()
         self.addCleanup(shutil.rmtree, d, True)
-        os.symlink(GITLEAKS, os.path.join(d, "gitleaks"))
         if body is not None:
             p = os.path.join(d, "vale")
             with open(p, "w") as fh:

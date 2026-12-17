@@ -39,7 +39,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
 ## Requirements
 
-`git`, `gitleaks` 8.30.1, and Python 3.9 or newer (the one that ships with macOS works). A repository with tracked Markdown also needs [Vale](https://vale.sh) 3.30.0 or later. Nothing else.
+`git` and Python 3.9 or newer (the one that ships with macOS works). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, comes from `scripts/commit-checks install-tools`, which downloads the release archive and checks its SHA-256. A repository with tracked Markdown also needs [Vale](https://vale.sh) 3.30.0 or later. Nothing else.
 
 ## Install
 
@@ -58,7 +58,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
    `visibility` is `private`, `public` or `going-public`. The last two also check author addresses and need the private-names list.
 2. Copy `templates/loader.py` to `scripts/commit-checks` (executable), the three files in `templates/githooks/` to `.githooks/`, and `templates/install-hooks.sh` to `scripts/install-hooks.sh`. Public repositories also copy `templates/workflows/commit-checks.yml` to `.github/workflows/`.
-3. Run `scripts/install-hooks.sh`, and call `scripts/commit-checks verify` from `scripts/verify_commit.sh`.
+3. Run `scripts/install-hooks.sh` (it also runs `scripts/commit-checks install-tools`), and call `scripts/commit-checks verify` from `scripts/verify_commit.sh`.
 
 ## Reference
 

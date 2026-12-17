@@ -8,7 +8,9 @@ The loader gets the exact pinned version, from a local clone named by `COMMIT_CH
 
 ## Allowing a finding
 
-Add an entry to `allow` with a rule (a gitleaks rule ID, or a check name such as `secrets`, `emails` or `secret-files`), a path pattern and a written reason. All three are required. Inline `gitleaks:allow` comments and `.gitleaksignore` files are ignored on purpose.
+Add an entry to `allow` with a rule (a betterleaks rule ID, or a check name such as `secrets`, `emails` or `secret-files`), a path pattern and a written reason. All three are required. Inline `betterleaks:allow` and `gitleaks:allow` comments and `.betterleaksignore` and `.gitleaksignore` files are ignored on purpose.
+
+The tools folder is `COMMIT_CHECKS_TOOLS_DIR`, else `~/.cache/commit-checks/tools`.
 
 ## Other settings
 

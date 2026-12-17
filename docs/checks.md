@@ -4,12 +4,15 @@ What each check scans and how, the verify-script rule, and the limit of the hook
 
 ## How text is scanned
 
-Text scans use [gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 (exactly that version) in two passes: its own default rules, then this package's rules for key shapes, home paths, emails and private names. Matched text is never printed; findings show the rule, file and line.
+Text scans use [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 in two passes: its own default rules, then this package's rules for key shapes, home paths, emails and private names. Matched text is never printed; findings show the rule, file and line.
+
+The scanner is the exact binary that `install-tools` put in the tools folder; one found on `PATH` is never used, because a package manager follows the latest release. The scan fails, never passes, when betterleaks reports an incomplete scan or another version, a finding count that does not match its list, or any message on stderr: a blob over 64 MiB, a bad archive or an exhausted tree comparison appear only there. A blob over 64 MiB in a pushed commit therefore fails the check. Environment variables that start with `GITLEAKS` or `BETTERLEAKS` are removed before it runs, because `BETTERLEAKS_VALIDATE` would send found secrets to provider APIs. Its generic key rule reads a plist `<key>NAME</key>` as a secret; a finding whose whole match is one such element is dropped, and rules for provider keys still run on the same text.
 
 What is scanned:
 
 - On commit: the staged changes, never the files on disk.
 - On push: every pushed commit that no remote has yet, so a secret added and removed again before the push is still found. Commits already on any remote are skipped: they were checked, or accepted, when they got there. A fork that merges its upstream is checked only on its own commits.
+- Merge commits are left out of push and history scans, as their patches repeat the parents' lines.
 - In `verify` and CI: an exact copy of the staged snapshot, exported to a temporary folder. A secret that was staged and then deleted on disk is found; a secret that only sits in a removed line is not.
 
 ## The verify script runs from a function

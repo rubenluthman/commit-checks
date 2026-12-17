@@ -11,8 +11,10 @@ GIT_TIMEOUT = 120
 
 
 def clean_env() -> dict:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS")}
+    # Every scanner flag has a variable; BETTERLEAKS_VALIDATE and _ANALYZE would send found secrets to provider APIs.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITLEAKS", "BETTERLEAKS"))}
     env["LC_ALL"] = "C"
+    env["GOMEMLIMIT"] = "512MiB"  # holds a full-history scan near 850 MB instead of 1.3 GB
     return env
 
 

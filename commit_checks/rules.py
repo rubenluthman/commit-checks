@@ -1,4 +1,4 @@
-"""The scanner configuration: gitleaks' default rules plus the package rules."""
+"""The scanner configuration: betterleaks' default rules plus the package rules."""
 from __future__ import annotations
 
 import json
@@ -50,10 +50,10 @@ def _q(text: str) -> str:
 
 
 def build_config(private_names: Optional[List[str]], profile: str) -> str:
-    """profile 'default': gitleaks' own rules. profile 'package': this package's rules only.
+    """profile 'default': betterleaks' own rules. profile 'package': this package's rules only.
 
-    They run as two passes because gitleaks' default rules carry a stopword list that drops any
-    finding whose text contains a common word such as "home"; extending them would hide home paths.
+    They run as two passes because the default config betterleaks extends carries a global filter that drops
+    values starting with /Users/ or /home/ (and other system folders); extending it would hide home paths.
     """
     if profile == "default":
         return 'title = "commit-checks default rules"\n\n[extend]\nuseDefault = true\n'
@@ -73,3 +73,12 @@ def build_config(private_names: Optional[List[str]], profile: str) -> str:
 
 def builtin_allowed(rule_id: str, text: str) -> bool:
     return any(re.search(p, text or "") for p in BUILTIN_ALLOW.get(rule_id, []))
+
+
+PLIST_KEY = re.compile(r"^<key>[^<>]*</key>$")
+
+
+def is_plist_key_noise(rule_id: str, full: str) -> bool:
+    """betterleaks' generic rule reads the tag name `key` in a plist `<key>NAME</key>` as a key name and `>` as the
+    assignment. A dictionary key is a name, never the secret, so that whole-element match is dropped."""
+    return rule_id == "generic-api-key" and bool(PLIST_KEY.match(full.strip()))

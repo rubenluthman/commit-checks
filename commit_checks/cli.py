@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from . import changes, checks, decisions, gitutil, pinreport, release, releasecmd, rollout, settings, testgate
+from . import changes, checks, decisions, gitutil, pinreport, release, releasecmd, rollout, settings, testgate, tools
 from .errors import CheckError, Finding
 
 USAGE = """usage: commit-checks MODE
@@ -31,6 +31,8 @@ USAGE = """usage: commit-checks MODE
   release [-m SUBJECT] [--owner-agreed] [--dry-run]
                         release the open version: check the tree and origin, run scripts/verify_commit.sh, date the heading,
                         commit, tag (message = subject), push main and the tag in one atomic push, and confirm the remote tag is HEAD
+  install-tools         install the pinned scanner (betterleaks) from its release archive, checked by SHA-256
+                        (into COMMIT_CHECKS_TOOLS_DIR, else ~/.cache/commit-checks/tools); run once per machine
   decisions rename [--apply]
                         move docs/adr/ records to docs/decisions/ and rewrite ADR-NNNN to D-NNN in the tracked files
                         (dry run unless --apply; stages, never commits)
@@ -109,6 +111,8 @@ def _run(argv: List[str]) -> int:
     mode = argv[0]
     if mode == "roll-out":
         return rollout.main(argv[1:])
+    if mode == "install-tools":
+        return tools.main(argv[1:])
     if mode == "pins":
         return pinreport.main(argv[1:])
     if mode == "decisions":

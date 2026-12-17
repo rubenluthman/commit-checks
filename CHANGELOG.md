@@ -2,6 +2,10 @@
 
 ## [0.10.0] - Unreleased
 
+- The secret scanner is betterleaks 2.0.3, replacing gitleaks, which has had no release since March 2026. Run `scripts/install-hooks.sh` or `scripts/commit-checks install-tools` once: it installs the pinned release by SHA-256, and no scanner on `PATH` is used. See [Installing the scanner](docs/commands.md#installing-the-scanner).
+- A scan now fails when betterleaks reports an incomplete scan or any warning, such as a blob over 64 MiB in a pushed commit.
+- A `generic-api-key` allow for plist key names is no longer needed: a plist `<key>…</key>` element is not read as a secret.
+
 ## [0.9.0] - 2026-12-16
 
 - Decision records may live in `docs/decisions/NNN-title.md`, cited as `D-NNN`; `docs/adr/` with `ADR-NNNN` is checked as before, and having both folders fails. New command `decisions rename`, a dry run unless `--apply`, moves a repository's records and rewrites their citations. See [Renaming decision records](docs/commands.md#renaming-decision-records).
