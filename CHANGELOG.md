@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.12.0] - Unreleased
+
 ## [0.11.0] - 2026-12-18
 
 - `roll-out` runs a consumer's `test` command before its commits and records the pass, so the push no longer runs the gate inside its 5-minute limit; a failing gate leaves no commit behind. See [roll-out](docs/commands.md).
