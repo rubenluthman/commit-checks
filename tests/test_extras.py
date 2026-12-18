@@ -57,27 +57,19 @@ class ValeTests(Base):
         r.stage("a.md", "foo" + "bar\n")
         self.assertBlocks(r.run("verify"), "Local.Banned")
 
-    def _old_copy(self, stamp):
+    def _old_copy(self):
         r = vale_repo(self)
         r.write(".vale.ini", "StylesPath = .vale/styles\nMinAlertLevel = error\n\n[*.md]\nBasedOnStyles = HouseStyle\n")
         r.git("add", ".vale.ini")
         r.write(".vale/styles/HouseStyle/Promotional.yml", STYLE_RULE)  # the same name as a bundled rule
         r.write(".vale/styles/HouseStyle/Removed.yml", STYLE_RULE)  # a rule the bundled set no longer has
-        if stamp:
-            r.write(".vale/styles/HouseStyle/.pin", stamp)
         r.stage("a.md", "A seamless foo" + "bar.\n")
         return r, r.run("verify")
 
     def test_the_bundled_rules_win_over_a_same_named_rule_in_the_repository(self):
-        _r, proc = self._old_copy("")
+        _r, proc = self._old_copy()
         self.assertBlocks(proc, "HouseStyle.Promotional: 'seamless'")
-        self.assertIn("HouseStyle.Removed", proc.stderr)  # no stamp: not ours to delete
-
-    def test_the_old_downloaded_copy_is_removed_so_its_extra_rules_stop_running(self):
-        r, proc = self._old_copy("Packages = https://github.com/acme/house-style/releases/download/v0.4.0/HouseStyle.zip\n")
-        self.assertBlocks(proc, "HouseStyle.Promotional: 'seamless'")
-        self.assertNotIn("Removed", proc.stderr)
-        self.assertFalse(os.path.exists(r.path(".vale/styles/HouseStyle")))
+        self.assertIn("HouseStyle.Removed", proc.stderr)  # not ours to delete
 
     def test_a_config_without_a_styles_path_is_an_error(self):
         r = vale_repo(self)

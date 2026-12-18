@@ -27,8 +27,7 @@ from . import gitutil
 from .errors import CheckError
 from . import pinreport
 from .consumerlist import Consumers, load_list, not_found_text, not_listed_text
-from .pins import (BUNDLED_STYLE, LOADER_FILE, PIN_TYPES, STYLE_IS_BUNDLED, Pin, PinType, Target,
-                   carries_house_style)
+from .pins import LOADER_FILE, PIN_TYPES, Pin, PinType, Target
 
 OK = {"updated", "would update", "current", "local", "range", "waits"}
 VERIFY_TIMEOUT = 4 * 3600  # a consumer's verification script and each of its commits, not counting waits for the lock
@@ -46,7 +45,7 @@ WATCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verifywatch.
 STOP_GRACE = 10  # seconds between TERM and KILL for a verification's process group
 BUMP_HINT = "bump the version"
 VERIFY_SCRIPT = "scripts/verify_commit.sh"
-CHEAP_PINS = ("commit-checks", "house-style")  # check tools: `commit-checks verify` runs every check a move of them can affect
+CHEAP_PINS = ("commit-checks",)  # check tools: `commit-checks verify` runs every check a move of them can affect
 QUICK_TIMEOUT = 600  # seconds for `commit-checks verify` and for each command of a `checks` entry, waits not counted
 COLLAB_LINE = "Collaborative: use branches and pull requests."
 PR_BRANCH = "ci/shared-pins"
@@ -313,15 +312,6 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
     if not os.path.isdir(root):
         return Result(name, "blocked", "folder not found")
     try:
-        # A commit-checks release that carries the house style removes that pin itself, in its own commit.
-        arrives = "commit-checks" not in held and any(
-            p.name == "commit-checks" and t.read_at(t.commit, BUNDLED_STYLE) is not None for p, t in pins)
-        for ptype, _t in pins:
-            if ptype.name == "house-style" and not ptype.detect(root, entry) and (arrives or carries_house_style(root)):
-                notes.append(STYLE_IS_BUNDLED)
-                pins = [x for x in pins if x[0].name != "house-style"]
-        if arrives:
-            pins = [x for x in pins if x[0].name != "house-style"]
         if os.path.realpath(gitutil.toplevel(root)) != os.path.realpath(root):
             return Result(name, "blocked", "not the root of a git repository")
         problems = [not_found_text(p.name) for p, _t in pins if not p.detect(root, entry)] + undeclared(root, others or [])
@@ -349,7 +339,7 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
             if any(x[2].status == "range" for x in planned):
                 return Result(name, "range", "version range in a library, nothing to move", notes)
             current = ", ".join("%s %s" % (t.name, pin.current) for t, _g, pin in planned)
-            return Result(name, "current", current or "the house style is part of commit-checks", notes)
+            return Result(name, "current", current, notes)
         held_pins = [x for x in updates if x[0].name in held]
         updates = [x for x in updates if x[0].name not in held]
         if not updates:

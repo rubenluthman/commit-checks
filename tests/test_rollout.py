@@ -8,20 +8,21 @@ import subprocess
 import sys
 import tempfile
 import time
-import types
 from unittest import mock
 
-from commit_checks import pinreport, rollout, vale
-from commit_checks.pins import PIN_TYPES, STYLE_IS_BUNDLED, Pin
+from commit_checks import rollout
+from commit_checks.pins import Pin
+from judarn_rows import swift_text
 from support import Base, env_for
 
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOADER_V1 = "#!/usr/bin/env python3\n# loader one\n"
 LOADER_V2 = "#!/usr/bin/env python3\n# loader two\n"
 SETTINGS = '{\n  "version": "%s",\n  "commit": "%s",\n  "source": "https://example.com/pkg.git",\n  "visibility": "private"\n}\n'
-VALE = "StylesPath = .vale/styles\nPackages = https://github.com/acme/house-style/releases/download/%s/HouseStyle.zip\nMinAlertLevel = warning\n"
+EVALS = '#!/bin/sh\nset -eu\nEVALS_TAG="%s"\nEVALS_COMMIT="%s"  # pinned\necho "run $EVALS_TAG"\n'  # a second package, pinned in a file of its own
+EVALS_FILE = "scripts/eval.sh"
 VERIFY_OK = ("#!/bin/sh\necho run >> .git/verify-runs\ngit diff --cached --name-only > .git/verify-staged\n"
-             "cat .commit-checks.json .vale.ini > .git/verify-saw 2>/dev/null\nexit 0\n")
+             "cat .commit-checks.json scripts/eval.sh > .git/verify-saw 2>/dev/null\nexit 0\n")
 VERIFY_BUMP = '#!/bin/sh\necho "code changed under the released tag; bump the version"\nexit 1\n'
 VERIFY_FAIL = '#!/bin/sh\necho "test suite exploded"\nexit 1\n'
 # Starts a background child, as a real verify run does through heavy-run, and records its pid.
@@ -53,7 +54,7 @@ GATE_CHILD = (
 GH_STUB = '#!/bin/sh\necho "$@" >> "$GH_LOG"\necho https://example.com/acme/repo/pull/7\nexit 0\n'
 GH_FAIL = '#!/bin/sh\necho "gh broke" >&2\nexit 1\n'
 HOOK_BUMP = '#!/bin/sh\necho "code changed under the released tag v1.0.0; bump the version" >&2\nexit 1\n'
-HOOK_VALE = '#!/bin/sh\nif git diff --cached --name-only | grep -q vale.ini; then echo "style commit refused" >&2; exit 1; fi\nexit 0\n'
+HOOK_EVALS = '#!/bin/sh\nif git diff --cached --name-only | grep -q eval.sh; then echo "evals commit refused" >&2; exit 1; fi\nexit 0\n'
 HOOK_OTHER = '#!/bin/sh\necho "some other complaint" >&2\nexit 1\n'
 GATE = (
     "import os, sys\n"
@@ -112,7 +113,6 @@ class RollOutBase(Base):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="cc-rollout-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.pkg, self.pkg_remote = self.make_package()
-        self.style, self.style_remote = self.make_style_package()
         self.consumers = []
 
     def make_package(self):
@@ -142,28 +142,11 @@ class RollOutBase(Base):
         git(pkg, "push", "-q", "origin", "main", "--tags")
         return pkg, remote
 
-    def make_style_package(self):
-        style = os.path.join(self.tmp, "style")
-        remote = os.path.join(self.tmp, "style-remote.git")
-        os.makedirs(style)
-        git(style, "init", "-q", "-b", "main")
-        git(style, "config", "user.email", "1+t@users.noreply.github.com")
-        git(style, "config", "user.name", "T")
-        for i, tag in enumerate(("v0.3.4", "v0.3.6")):
-            write(os.path.join(style, "rule.txt"), "%d\n" % i)
-            git(style, "add", "-A")
-            git(style, "commit", "-q", "-m", "style " + tag)
-            git(style, "tag", "-a", tag, "-m", tag)
-        git(self.tmp, "init", "-q", "--bare", remote)
-        git(style, "remote", "add", "origin", remote)
-        git(style, "push", "-q", "origin", "main", "--tags")
-        return style, remote
-
     def tag_commit(self, tag):
         return git(self.pkg, "rev-parse", tag + "^{commit}")
 
     def make_consumer(self, name, tag="v1.0.0", loader=LOADER_V1, agents="# Agents\n", hook=None, branch="main",
-                      vale=None, verify=None, checks=True, packages=None):
+                      evals=None, verify=None, checks=True, packages=None):
         root = os.path.join(self.tmp, "apps", name)
         remote = os.path.join(self.tmp, "remotes", name + ".git")
         os.makedirs(root)
@@ -175,8 +158,8 @@ class RollOutBase(Base):
             write(os.path.join(root, ".commit-checks.json"), SETTINGS % (tag, self.tag_commit(tag)))
             write(os.path.join(root, "scripts/commit-checks"), loader, 0o755)
         write(os.path.join(root, "AGENTS.md"), agents)
-        if vale:
-            write(os.path.join(root, ".vale.ini"), VALE % vale)
+        if evals:
+            write(os.path.join(root, EVALS_FILE), EVALS % (evals, self.tag_commit(evals)))
         if verify:
             write(os.path.join(root, "scripts/verify_commit.sh"), verify, 0o755)
         git(root, "add", "-A")
@@ -188,8 +171,10 @@ class RollOutBase(Base):
         if branch != "main":
             git(root, "checkout", "-q", "-b", branch)
         if packages is None:
-            packages = (["commit-checks"] if checks else []) + (["house-style"] if vale else [])
+            packages = (["commit-checks"] if checks else []) + (["ai-output-evals"] if evals else [])
         entry = {"name": name, "path": root, "packages": packages}
+        if evals:
+            entry["files"] = {"ai-output-evals": EVALS_FILE}
         self.consumers.append(entry)
         return root
 
@@ -203,7 +188,7 @@ class RollOutBase(Base):
         return path
 
     def roll_command(self, to, flags, list_path=None, env=None, pins=None):
-        e = env_for(extra=dict({"COMMIT_CHECKS_PATH": self.pkg, "HOUSE_STYLE_PATH": self.style}, **(env or {})))
+        e = env_for(extra=dict({"COMMIT_CHECKS_PATH": self.pkg, "AI_OUTPUT_EVALS_PATH": self.pkg}, **(env or {})))
         pins = pins if pins is not None else {"commit-checks": to}
         args = []
         for name, tag in pins.items():
@@ -565,164 +550,6 @@ class TestList(RollOutBase):
         self.assertErrors(self.roll("v1.1.0", list_path=os.path.join(self.tmp, "nope.json")))
 
 
-class TestHouseStyle(RollOutBase):
-    CHECK = ""
-
-    def style_commit(self, tag):
-        return git(self.style, "rev-parse", tag + "^{commit}")
-
-    def test_house_style_rewrites_only_the_tag(self):
-        root = self.make_consumer("alpha", vale="v0.3.4", checks=False)
-        before = read(os.path.join(root, ".vale.ini"))
-        proc = self.roll(None, "--apply", pins={"house-style": "v0.3.6"})
-        self.assertPasses(proc)
-        self.assertEqual(read(os.path.join(root, ".vale.ini")), before.replace("v0.3.4", "v0.3.6"))
-        self.assertEqual(git(root, "log", "-1", "--format=%s"), "ci: load the house style at v0.3.6")
-        self.assertEqual(git(root, "show", "--name-only", "--format=", "HEAD"), ".vale.ini")
-
-    def test_vale_ini_without_a_house_style_line_is_listed_but_not_found(self):
-        root = self.make_consumer("alpha", checks=False, packages=["house-style"])
-        write(os.path.join(root, ".vale.ini"), "StylesPath = styles\nMinAlertLevel = warning\n")
-        git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", "chore: vale")
-        head = self.head(root)
-        proc = self.roll(None, "--apply", pins={"house-style": "v0.3.6"})
-        self.assertBlocks(proc)
-        self.assertIn("BLOCKED        alpha: listed as loading house-style, but no pin found", proc.stdout)
-        self.assertUntouched(root, head)
-
-    def test_other_package_url_is_not_edited(self):
-        root = self.make_consumer("alpha", checks=False, packages=["house-style"])
-        write(os.path.join(root, ".vale.ini"), "Packages = https://github.com/acme/other-style/releases/download/v0.3.4/Other.zip\n")
-        git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", "chore: vale")
-        self.assertBlocks(self.roll(None, "--apply", pins={"house-style": "v0.3.6"}))
-        self.assertIn("v0.3.4", read(os.path.join(root, ".vale.ini")))
-
-    def test_current_house_style(self):
-        root = self.make_consumer("alpha", vale="v0.3.6", checks=False)
-        head = self.head(root)
-        proc = self.roll(None, "--apply", pins={"house-style": "v0.3.6"})
-        self.assertPasses(proc)
-        self.assertIn("CURRENT", proc.stdout)
-        self.assertUntouched(root, head)
-
-    def test_house_style_tag_missing_in_clone(self):
-        root = self.make_consumer("alpha", vale="v0.3.4", checks=False)
-        head = self.head(root)
-        self.assertErrors(self.roll(None, "--apply", pins={"house-style": "v9.9.9"}), "local package clone")
-        self.assertUntouched(root, head)
-
-    def test_house_style_tag_missing_on_origin(self):
-        root = self.make_consumer("alpha", vale="v0.3.4", checks=False)
-        git(self.style, "tag", "-a", "v0.3.7", "-m", "v0.3.7")
-        self.assertErrors(self.roll(None, "--apply", pins={"house-style": "v0.3.7"}), "remote")
-        self.assertEqual(read(os.path.join(root, ".vale.ini")), VALE % "v0.3.4")
-
-    def test_house_style_tag_pointing_elsewhere_on_origin(self):
-        self.make_consumer("alpha", vale="v0.3.4", checks=False)
-        write(os.path.join(self.style, "more.txt"), "y\n")
-        git(self.style, "add", "-A")
-        git(self.style, "commit", "-q", "-m", "later")
-        git(self.style, "tag", "-a", "-f", "v0.3.6", "-m", "moved")
-        self.assertErrors(self.roll(None, "--apply", pins={"house-style": "v0.3.6"}), "remote")
-
-    def test_no_house_style_clone_is_an_error(self):
-        self.make_consumer("alpha", vale="v0.3.4", checks=False)
-        self.assertErrors(self.roll(None, pins={"house-style": "v0.3.6"}, env={"HOUSE_STYLE_PATH": os.path.join(self.tmp, "none")}))
-
-
-class TestBundledStyle(RollOutBase):
-    """A commit-checks release that carries the house style takes over from the house-style package."""
-    CHECK = ""
-    OLD = ("StylesPath = .vale/styles\n"
-           "Packages = https://github.com/acme/house-style/releases/download/v0.4.0/HouseStyle.zip\n"
-           "MinAlertLevel = error\n\n[*.md]\nBasedOnStyles = HouseStyle\n")
-    DOC = "# A Title Case Heading\n\nA blazingly fast tool " + chr(0x2014) + " truly.\n"
-
-    def bundle_release(self):
-        for path in ("commit_checks/styles/HouseStyle", "commit_checks/styles/default.ini"):
-            source, dest = os.path.join(PACKAGE, path), os.path.join(self.pkg, path)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copytree(source, dest) if os.path.isdir(source) else shutil.copy(source, dest)
-        git(self.pkg, "add", "-A")
-        git(self.pkg, "commit", "-q", "-m", "release with the house style")
-        git(self.pkg, "tag", "-a", "v1.2.0", "-m", "v1.2.0")
-        git(self.pkg, "push", "-q", "origin", "main", "--tags")
-
-    def consumer(self, ini=OLD, tag="v1.1.0"):
-        root = self.make_consumer("alpha", tag=tag, loader=LOADER_V2, packages=["commit-checks", "house-style"])
-        write(os.path.join(root, ".vale.ini"), ini)
-        write(os.path.join(root, ".gitignore"), ".vale/\n")
-        write(os.path.join(root, "doc.md"), self.DOC)
-        git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", "chore: vale")
-        return root
-
-    def findings(self, root):
-        ctx = types.SimpleNamespace(root=root, settings=types.SimpleNamespace(data={}), allowed=lambda f: False)
-        return sorted((f.path, f.line, f.detail) for f in vale.check_vale(ctx))
-
-    def test_two_pins_become_one_with_the_same_findings(self):
-        self.bundle_release()
-        root = self.consumer()
-        # What the old pin found: the style as a downloaded package in the styles folder, run by vale itself.
-        shutil.copytree(os.path.join(PACKAGE, "commit_checks/styles/HouseStyle"), os.path.join(root, ".vale/styles/HouseStyle"))
-        old = subprocess.run(["vale", "--output=line", "doc.md"], cwd=root, capture_output=True, text=True,
-                             env=dict(os.environ, VALE_STYLES_PATH=""))
-        start = self.head(root)
-        self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.2.0", "house-style": "v0.3.6"}))
-        self.assertEqual(git(root, "log", "--format=%s", start + "..HEAD"), "ci: load the shared commit checks at v1.2.0")
-        self.assertNotIn("house-style", read(os.path.join(root, ".vale.ini")))
-        self.assertEqual(read(os.path.join(root, ".vale.ini")), "".join(
-            line for line in self.OLD.splitlines(True) if not line.startswith("Packages")))
-        shutil.rmtree(os.path.join(root, ".vale"))
-        new = self.findings(root)
-        was = [vale.LINE.match(line) for line in old.stdout.splitlines()]
-        self.assertEqual([(f[0], f[1], f[2].split(":")[0]) for f in new],
-                         sorted((m.group("file"), int(m.group("line")), m.group("rule")) for m in was))
-        self.assertGreaterEqual(len(new), 2)
-
-    def test_another_package_on_the_line_is_kept(self):
-        self.bundle_release()
-        root = self.consumer(self.OLD.replace("Packages = ", "Packages = Microsoft, "))
-        self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.2.0"}))
-        self.assertIn("\nPackages = Microsoft\n", read(os.path.join(root, ".vale.ini")))
-
-    def test_a_listed_house_style_is_a_note_once_the_release_carries_it(self):
-        self.bundle_release()
-        root = self.consumer("StylesPath = .vale/styles\n", tag="v1.2.0")
-        head = self.head(root)
-        with mock.patch.dict(os.environ, {"COMMIT_CHECKS_PATH": self.pkg}):
-            report = pinreport.consumer_report(self.consumers[0], [PIN_TYPES["house-style"]])["packages"]["house-style"]
-        self.assertEqual(report["problems"], [])
-        self.assertEqual(report["notes"], [STYLE_IS_BUNDLED])
-        for pins in ({"house-style": "v0.3.6"}, {"commit-checks": "v1.2.0", "house-style": "v0.3.6"}):
-            proc = self.roll(None, "--apply", pins=pins)
-            self.assertPasses(proc)
-            self.assertIn("CURRENT", proc.stdout)
-            self.assertIn(STYLE_IS_BUNDLED, proc.stdout)
-            self.assertUntouched(root, head)
-
-    def test_a_listed_house_style_is_still_missing_on_a_release_without_it(self):
-        self.bundle_release()
-        root = self.consumer("StylesPath = .vale/styles\n", tag="v1.1.0")
-        head = self.head(root)
-        with mock.patch.dict(os.environ, {"COMMIT_CHECKS_PATH": self.pkg}):
-            report = pinreport.consumer_report(self.consumers[0], [PIN_TYPES["house-style"]])["packages"]["house-style"]
-        self.assertEqual(report["problems"], ["listed as loading house-style, but no pin found"])
-        self.assertEqual(report["notes"], [])
-        self.assertBlocks(self.roll(None, "--apply", pins={"house-style": "v0.3.6"}))
-        self.assertUntouched(root, head)
-
-    def test_a_release_without_the_style_leaves_the_line_and_moves_both_pins(self):
-        root = self.consumer(self.OLD.replace("v0.4.0", "v0.3.4"), tag="v1.0.0")
-        start = self.head(root)
-        self.assertPasses(self.roll(None, "--apply", pins={"commit-checks": "v1.1.0", "house-style": "v0.3.6"}))
-        self.assertEqual(read(os.path.join(root, ".vale.ini")), self.OLD.replace("v0.4.0", "v0.3.6"))
-        self.assertEqual(len(git(root, "log", "--format=%s", start + "..HEAD").splitlines()), 2)
-
-
 class TestWorkflowTemplateCopy(RollOutBase):
     CHECK = ""
     DEST = ".github/workflows/ci.yml"
@@ -851,70 +678,72 @@ class TestPinFilesAreReplaced(RollOutBase):
         self.assertEqual(os.listdir(folder), ["tool.sh"])
 
     def test_a_symlinked_pin_file_blocks_the_pin_and_leaves_the_link_alone(self):
-        root = self.make_consumer("alpha", checks=False, packages=["house-style"])
-        write(os.path.join(root, "real.ini"), VALE % "v0.3.4")
-        os.symlink("real.ini", os.path.join(root, ".vale.ini"))
+        root = self.make_consumer("alpha", checks=False, packages=["ai-output-evals"])
+        write(os.path.join(root, "real.sh"), EVALS % ("v1.0.0", self.tag_commit("v1.0.0")))
+        os.makedirs(os.path.join(root, "scripts"))
+        os.symlink("../real.sh", os.path.join(root, EVALS_FILE))
         git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", "chore: link vale")
+        git(root, "commit", "-q", "-m", "chore: link the pin file")
         git(root, "push", "-q", "origin", "main")
+        self.consumers[-1]["files"] = {"ai-output-evals": EVALS_FILE}
         head = self.head(root)
-        proc = self.roll(None, "--apply", pins={"house-style": "v0.3.6"})
+        proc = self.roll(None, "--apply", pins={"ai-output-evals": "v1.1.0"})
         self.assertBlocks(proc)
-        self.assertIn(".vale.ini is a symlink; not edited", proc.stdout)
-        self.assertEqual(os.readlink(os.path.join(root, ".vale.ini")), "real.ini")
-        self.assertEqual(read(os.path.join(root, "real.ini")), VALE % "v0.3.4")
+        self.assertIn("%s is a symlink; not edited" % EVALS_FILE, proc.stdout)
+        self.assertEqual(os.readlink(os.path.join(root, EVALS_FILE)), "../real.sh")
+        self.assertEqual(read(os.path.join(root, "real.sh")), EVALS % ("v1.0.0", self.tag_commit("v1.0.0")))
         self.assertUntouched(root, head)
 
 
 class TestSeveralPins(RollOutBase):
     CHECK = ""
-    BOTH = {"commit-checks": "v1.1.0", "house-style": "v0.3.6"}
+    BOTH = {"commit-checks": "v1.1.0", "ai-output-evals": "v1.1.0"}
 
     def log_dir(self):
         return os.path.join(self.tmp, "logs")
 
     def test_two_pins_make_two_commits_and_one_verification(self):
-        root = self.make_consumer("alpha", vale="v0.3.4", verify=VERIFY_OK)
+        root = self.make_consumer("alpha", evals="v1.0.0", verify=VERIFY_OK)
         start = self.head(root)
         proc = self.roll(None, "--apply", "--log-dir", self.log_dir(), pins=self.BOTH)
         self.assertPasses(proc)
         subjects = git(root, "log", "--format=%s", start + "..HEAD").splitlines()
-        self.assertEqual(sorted(subjects), ["ci: load the house style at v0.3.6", "ci: load the shared commit checks at v1.1.0"])
+        self.assertEqual(sorted(subjects), ["build: pin ai-output-evals at v1.1.0", "ci: load the shared commit checks at v1.1.0"])
         self.assertEqual(len(subjects), 2)
         for sha in git(root, "log", "--format=%H", start + "..HEAD").splitlines():
             files = git(root, "show", "--name-only", "--format=", sha).splitlines()
-            self.assertEqual(len(set(f.startswith(".vale") for f in files)), 1)  # a commit holds one pin
+            self.assertEqual(len(set(f == EVALS_FILE for f in files)), 1)  # a commit holds one pin
         self.assertEqual(read(os.path.join(root, ".git/verify-runs")).split(), ["run"])
         staged = read(os.path.join(root, ".git/verify-staged")).split()
-        self.assertEqual(sorted(staged), [".commit-checks.json", ".vale.ini", "scripts/commit-checks"])  # verified the new pins
+        self.assertEqual(sorted(staged), [".commit-checks.json", "scripts/commit-checks", EVALS_FILE])  # verified the new pins
         saw = read(os.path.join(root, ".git/verify-saw"))
         self.assertIn("v1.1.0", saw)
-        self.assertIn("v0.3.6", saw)
+        self.assertIn('EVALS_TAG="v1.1.0"', saw)
         self.assertEqual(git(root, "status", "--porcelain"), "")
 
     def test_only_the_pin_that_is_behind_moves(self):
-        root = self.make_consumer("alpha", tag="v1.1.0", loader=LOADER_V2, vale="v0.3.4")
+        root = self.make_consumer("alpha", tag="v1.1.0", loader=LOADER_V2, evals="v1.0.0")
         start = self.head(root)
         self.assertPasses(self.roll(None, "--apply", pins=self.BOTH))
-        self.assertEqual(git(root, "log", "--format=%s", start + "..HEAD"), "ci: load the house style at v0.3.6")
+        self.assertEqual(git(root, "log", "--format=%s", start + "..HEAD"), "build: pin ai-output-evals at v1.1.0")
 
     def test_repository_that_loads_only_one_package(self):
-        a = self.make_consumer("alpha", vale="v0.3.4", checks=False)
+        a = self.make_consumer("alpha", evals="v1.0.0", checks=False)
         b = self.make_consumer("beta")
         proc = self.roll(None, "--apply", pins=self.BOTH)
         self.assertPasses(proc)
-        self.assertEqual(git(a, "log", "--format=%s", "-1"), "ci: load the house style at v0.3.6")
+        self.assertEqual(git(a, "log", "--format=%s", "-1"), "build: pin ai-output-evals at v1.1.0")
         self.assertEqual(git(b, "log", "--format=%s", "-1"), "ci: load the shared commit checks at v1.1.0")
 
     def test_failing_second_commit_undoes_the_first(self):
-        root = self.make_consumer("alpha", vale="v0.3.4", hook=HOOK_VALE)
+        root = self.make_consumer("alpha", evals="v1.0.0", hook=HOOK_EVALS)
         start = self.head(root)
         proc = self.roll(None, "--apply", pins=self.BOTH)
         self.assertBlocks(proc)
-        self.assertIn("style commit refused", proc.stdout)
+        self.assertIn("evals commit refused", proc.stdout)
         self.assertUntouched(root, start)
         self.assertEqual(self.settings(root)["version"], "v1.0.0")
-        self.assertEqual(read(os.path.join(root, ".vale.ini")), VALE % "v0.3.4")
+        self.assertEqual(read(os.path.join(root, EVALS_FILE)), EVALS % ("v1.0.0", self.tag_commit("v1.0.0")))
 
     def test_bad_pin_arguments_are_errors(self):
         self.make_consumer("alpha")
@@ -1219,14 +1048,14 @@ class TestPushStop(RollOutBase):
         self.assertStoppedAndRecorded(root, proc, "branch pushed, but gh pr create")
 
     def test_a_push_past_its_limit_names_the_held_pins(self):
-        root = self.make_consumer("alpha", vale="v0.3.4")
+        root = self.make_consumer("alpha", evals="v1.0.0")
         self.pre_push(root, HOOK_BG_HANG)
         body = "import json; print(json.dumps({'alpha': {'decision': 'hold', 'reason': 'not yet'}}))"
-        lst = self.write_list({"gates": {"house-style": [sys.executable, "-c", body]}})
-        proc = self.roll(None, "--apply", "--push", list_path=lst, pins={"commit-checks": "v1.1.0", "house-style": "v0.3.6"},
+        lst = self.write_list({"gates": {"ai-output-evals": [sys.executable, "-c", body]}})
+        proc = self.roll(None, "--apply", "--push", list_path=lst, pins={"commit-checks": "v1.1.0", "ai-output-evals": "v1.1.0"},
                          env=self.LIMIT)
         self.assertStoppedAndRecorded(root, proc, "committed, but git push")
-        self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .*; held: house-style \(gate: not yet\)")
+        self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .*; held: ai-output-evals \(gate: not yet\)")
 
     def test_a_push_that_waits_past_its_limit_is_updated(self):
         root = self.make_consumer("alpha")
@@ -1453,11 +1282,14 @@ class TestUnlisted(RollOutBase):
 
     def test_unlisted_consumer_fails_the_run(self):
         self.make_consumer("alpha")
-        self.make_consumer("beta", checks=False, vale="v0.3.4")  # loads only the house style
+        beta = self.make_consumer("beta", checks=False)  # loads only Judarn
+        write(os.path.join(beta, "Package.swift"), swift_text("Package.swift", "exact"))
+        git(beta, "add", "-A")
+        git(beta, "commit", "-q", "-m", "chore: add a manifest")
         lst = self.write_list({"scanRoot": "apps"}, consumers=[self.consumers[0]])
-        proc = self.roll(None, list_path=lst, pins={"commit-checks": "v1.1.0", "house-style": "v0.3.6"})
+        proc = self.roll(None, list_path=lst, pins={"commit-checks": "v1.1.0", "judarn": "v1.1.0"}, env={"JUDARN_PATH": self.pkg})
         self.assertBlocks(proc)
-        self.assertIn("UNLISTED       beta loads house-style", proc.stdout)
+        self.assertIn("UNLISTED       beta loads judarn", proc.stdout)
 
     def test_complete_list_passes(self):
         self.make_consumer("alpha")
@@ -1467,7 +1299,7 @@ class TestUnlisted(RollOutBase):
 
     def test_repository_that_loads_no_given_package_is_not_unlisted(self):
         self.make_consumer("alpha")
-        self.make_consumer("beta", vale="v0.3.4", checks=False)
+        self.make_consumer("beta", evals="v1.0.0", checks=False)
         lst = self.write_list({"scanRoot": "apps"}, consumers=[self.consumers[0]])
         self.assertPasses(self.roll("v1.1.0", list_path=lst))
 

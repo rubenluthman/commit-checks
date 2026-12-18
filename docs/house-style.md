@@ -41,15 +41,13 @@ In `.txt` files `Promotional`, `Filler` and `Dashes` run, and `Headings` never d
 
 Vale reads the comments of a code file with a grammar, which the check installs into the `StylesPath` with `vale sync` when the `.vale.ini` changes; the first install needs network access. Without the grammar, Vale guesses comments from their delimiters and misses one-line docstrings and the comments after them. Add the `StylesPath` folder to `.gitignore`, or only its `config/grammars` when the repository keeps styles of its own there. Add local rules only for checks the house style does not have. A rule of the repository's own with the same style and file name as a bundled one is not read.
 
-A repository that used the [house-style](https://github.com/rubenluthman/house-style) package may hold a downloaded copy of it in `<StylesPath>/HouseStyle/`. The check deletes that folder when the `.vale.ini` no longer names the package, the folder has the `.pin` stamp of a download and git tracks nothing in it.
-
 ## Local runs without Vale
 
 In a repository with a `CONTRIBUTING.md`, a missing or old `vale` is a notice and a skip on a local run, and CI still runs the check. Any other repository fails. `vale` is missing from a default macOS install: `brew install vale`.
 
 ## House style paragraph
 
-Copy the paragraph below verbatim into `CONTRIBUTING.md` (or `docs/` when the repository has none).
+Copy the paragraph below verbatim into `CONTRIBUTING.md` (or `docs/` when the repository has none). Keep the two marker lines: `roll-out` replaces the block between them with the paragraph of the release it moves a repository to, so the copy stays current without an edit. It also marks an unmarked copy of an earlier wording. A copy you reworded is left alone, with a note. See [roll-out](commands.md#rolling-out-a-release).
 
 <!-- house-style-paragraph:start -->
 This project follows a shared house style for wording, punctuation, and headings. It asks for concrete properties instead of claims of quality, and for facts instead of filler. Parenthetical breaks require a spaced en dash ( – ) instead of an em dash, following Swedish and British typographic standards. Headings use sentence case, as in American technical style guides. [Vale](https://vale.sh) enforces these checks via the [commit-checks](https://github.com/rubenluthman/commit-checks) package, and each rule's message gives its reason.

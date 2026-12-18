@@ -253,20 +253,60 @@ def _verified_tag(repo: str, tag: str) -> str:
     return commit
 
 
-# A release that has this file carries the house style itself, so a consumer no longer loads the style package.
-BUNDLED_STYLE = "commit_checks/styles/HouseStyle/meta.json"
-PACKAGES_LINE = re.compile(r"^Packages[ \t]*=(?P<value>[^\r\n]*)(?P<end>\r?\n|\Z)", re.M)
+PARAGRAPH_FILE = "docs/house-style.md"
+PARAGRAPH_START = "<!-- house-style-paragraph:start -->"
+PARAGRAPH_END = "<!-- house-style-paragraph:end -->"
+PARAGRAPH_OPENING = "This project follows a shared house style for wording, punctuation, and headings."
+# The paragraph as releases before the one that bundles the house style told consumers to copy it.
+PAST_PARAGRAPHS = (
+    "This project follows a shared house style for wording, punctuation, and headings. It asks for concrete properties instead of claims of quality, and for facts instead of filler. Parenthetical breaks require a spaced en dash ( – ) instead of an em dash, following Swedish and British typographic standards. Headings use sentence case, as in American technical style guides. [Vale](https://vale.sh) enforces these checks via the [house-style](https://github.com/rubenluthman/house-style) package, and each rule's message gives its reason.",
+)
 
 
-def _without_house_style(text: str) -> str:
-    """`.vale.ini` with the house-style package taken out of its `Packages` line, and the line itself if that empties it."""
-    def edit(match):
-        entries = [e.strip() for e in match.group("value").split(",")]
-        kept = [e for e in entries if "/house-style/releases/download/" not in e]
-        if len(kept) == len(entries):
-            return match.group(0)
-        return "Packages = %s%s" % (", ".join(kept), match.group("end")) if any(kept) else ""
-    return PACKAGES_LINE.sub(edit, text)
+def _marked_paragraph(data: Optional[bytes]) -> Optional[List[str]]:
+    """The lines between the paragraph markers of `docs/house-style.md`, or None when the file has no such block."""
+    if data is None:
+        return None
+    lines = data.decode("utf-8", "surrogateescape").splitlines()
+    if lines.count(PARAGRAPH_START) != 1 or lines.count(PARAGRAPH_END) != 1:
+        return None
+    start, end = lines.index(PARAGRAPH_START), lines.index(PARAGRAPH_END)
+    return lines[start + 1:end] if end > start + 1 else None
+
+
+def _split_eol(line: str):
+    body = line.rstrip("\r\n")
+    return body, line[len(body):]
+
+
+def _refresh_paragraph(text: str, fresh: List[str], past: List[List[str]]):
+    """`text` with its house-style paragraph replaced by the marked block of `fresh`. Returns (new text, reworded):
+    every marked block is replaced; an unmarked run of lines equal to a past paragraph is replaced and marked; an
+    unmarked line that opens like the paragraph and is neither is left alone, and `reworded` is True for it."""
+    lines = text.splitlines(keepends=True)
+    out: List[str] = []
+    reworded = False
+    i = 0
+    while i < len(lines):
+        body, eol = _split_eol(lines[i])
+        eol = eol or "\n"
+        if body.strip() == PARAGRAPH_START:
+            end = next((j for j in range(i + 1, len(lines)) if _split_eol(lines[j])[0].strip() == PARAGRAPH_END), None)
+            if end is not None:
+                out.extend(x + eol for x in [PARAGRAPH_START] + fresh + [PARAGRAPH_END])
+                i = end + 1
+                continue
+        matched = next((p for p in past if i + len(p) <= len(lines)
+                        and [_split_eol(x)[0] for x in lines[i:i + len(p)]] == p), None)
+        if matched is not None:
+            out.extend(x + eol for x in [PARAGRAPH_START] + fresh + [PARAGRAPH_END])
+            i += len(matched)
+            continue
+        if body.startswith(PARAGRAPH_OPENING):
+            reworded = True
+        out.append(lines[i])
+        i += 1
+    return "".join(out), reworded
 
 
 class CommitChecksPin(PinType):
@@ -379,92 +419,47 @@ class CommitChecksPin(PinType):
         if script is not None:
             files[VERIFY_SCRIPT] = script
             notes.append("wrapped %s in main()" % VERIFY_SCRIPT)
-        ini = os.path.join(root, ".vale.ini")
-        if os.path.isfile(ini) and target.read_at(target.commit, BUNDLED_STYLE) is not None:
-            with open(ini, "rb") as fh:
-                before = fh.read().decode("utf-8", errors="surrogateescape")
-            after = _without_house_style(before)
-            if after != before:
-                files[".vale.ini"] = after.encode("utf-8", errors="surrogateescape")
-                notes.append("removed the house-style package from .vale.ini; the release carries the house style")
+        refreshed = self._paragraphs(root, target, old_commit, files, notes)
         pin = Pin("update" if files else "current", old_tag, files, notes)
         if script is not None:
             pin.body = ("%s now runs its body from main(), so an edit to the file during a run\n"
                         "cannot break that run." % VERIFY_SCRIPT)
+        if refreshed:
+            pin.body = (pin.body + "\n\n" if pin.body else "") + "Refreshed the house-style paragraph in %s." % ", ".join(refreshed)
         return pin
 
-
-HOUSE_LINE = re.compile(
-    r"^(?P<head>Packages[ \t]*=[^\r\n]*?https://github\.com/[^/\s,]+/house-style/releases/download/)"
-    r"(?P<tag>v\d+\.\d+\.\d+)(?P<tail>/HouseStyle\.zip[^\r\n]*)$",
-    re.M,
-)
-
-
-class HouseStylePin(PinType):
-    """The Vale style package, pinned by URL in the `Packages` line of `.vale.ini`."""
-
-    name = "house-style"
-    FILE = ".vale.ini"
-
-    def subject(self, tag: str) -> str:
-        return "ci: load the house style at " + tag
-
-    def _text(self, root: str) -> Optional[str]:
-        path = os.path.join(root, self.FILE)
-        if not os.path.isfile(path):
-            return None
-        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-            return fh.read()
-
-    def read(self, root: str, entry: Optional[dict] = None) -> Reading:
-        text = self._text(root)
-        found = HOUSE_LINE.search(text) if text is not None else None
-        if not found:
-            return Reading()
-        return Reading([form("vale", self.FILE, {"type": "exact", "version": found.group("tag")}, None, True)])
-
-    def clone(self) -> str:
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return _local_clone("HOUSE_STYLE_PATH", "house-style.path", here)
-
-    def resolve_target(self, tag: str) -> Target:
-        repo = self.clone()
-        return Target(self.name, tag, _verified_tag(repo, tag), repo)
-
-    def inspect(self, root: str, target: Target, entry: Optional[dict] = None) -> Pin:
-        text = self._text(root)
-        found = list(HOUSE_LINE.finditer(text or ""))
-        if len(found) != 1:
-            raise CheckError(".vale.ini: expected exactly one house-style Packages line")
-        old = found[0].group("tag")
-        if old == target.tag:
-            return Pin("current", old)
-        new = HOUSE_LINE.sub(lambda m: m.group("head") + target.tag + m.group("tail"), text)
-        if [m.group("tag") for m in HOUSE_LINE.finditer(new)] != [target.tag]:
-            raise CheckError(".vale.ini edit did not produce the new pin")
-        return Pin("update", old, {self.FILE: new.encode("utf-8")})
+    @staticmethod
+    def _paragraphs(root: str, target: Target, old_commit: str, files: Dict[str, bytes], notes: List[str]) -> List[str]:
+        """Plan the refresh of the house-style paragraph in the tracked Markdown files into `files`; returns the files
+        refreshed. A release with no paragraph plans nothing."""
+        fresh = _marked_paragraph(target.read_at(target.commit, PARAGRAPH_FILE))
+        if fresh is None:
+            return []
+        past = [[p] for p in PAST_PARAGRAPHS] + [fresh]
+        earlier = _marked_paragraph(target.read_at(old_commit, PARAGRAPH_FILE)) if SHA.match(old_commit or "") else None
+        if earlier is not None and earlier not in past:
+            past.append(earlier)
+        listing = gitutil.run(["ls-files", "-z", "--", "*.md"], root).stdout
+        done: List[str] = []
+        for rel in gitutil.split_z(listing):
+            path = os.path.join(root, rel)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            with open(path, "rb") as fh:
+                old = fh.read()
+            text = old.decode("utf-8", "surrogateescape")
+            new, reworded = _refresh_paragraph(text, fresh, past)
+            data = new.encode("utf-8", "surrogateescape")
+            if data != old:
+                files[rel] = data
+                done.append(rel)
+                notes.append("refreshed the house-style paragraph in %s" % rel)
+            if reworded:
+                notes.append("%s holds a reworded house-style paragraph; copy docs/house-style.md's by hand" % rel)
+        return done
 
 
-STYLE_IS_BUNDLED = "house-style is part of commit-checks now; drop it from the consumer list"
-
-
-def carries_house_style(root: str) -> bool:
-    """Whether the release this repository pins has the house style in it. A release that cannot be read counts as one
-    that does not, so a missing house-style pin stays a problem."""
-    checks = CommitChecksPin()
-    reading = checks.read(root)
-    commit = reading.forms[0]["resolved"]["revision"] if reading.forms else None
-    if not commit:
-        return False
-    try:
-        repo = checks.package_repo()
-        return Target(checks.name, "", commit, repo).read_at(commit, BUNDLED_STYLE) is not None
-    except CheckError:
-        return False
-
-
-PIN_TYPES: Dict[str, PinType] = {p.name: p for p in (CommitChecksPin(), HouseStylePin())}
+PIN_TYPES: Dict[str, PinType] = {p.name: p for p in (CommitChecksPin(),)}
 
 
 from .pins_judarn import JUDARN_PIN_TYPES  # noqa: E402  (the modules import this one)

@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple
 
 from .errors import CheckError
 from .consumerlist import Consumers, load_list, not_found_text, not_listed_text
-from .pins import PIN_TYPES, STYLE_IS_BUNDLED, PinType, Reading, carries_house_style
+from .pins import PIN_TYPES, PinType, Reading
 
 FORMAT = 1
 
@@ -28,8 +28,6 @@ def consumer_report(entry: dict, ptypes: List[PinType]) -> dict:
         notes = []
         if declared and not exists:
             problems.append("folder not found")
-        elif declared and not detected and ptype.name == "house-style" and carries_house_style(entry["path"]):
-            notes.append(STYLE_IS_BUNDLED)
         elif declared and not detected:
             problems.append(not_found_text(ptype.name))
         elif detected and not declared:
@@ -84,7 +82,7 @@ def _text(report: dict) -> str:
         for name, pk in c["packages"].items():
             if not (pk["declared"] or pk["detected"]):
                 continue
-            version = pk["version"] or ("part of commit-checks" if pk["notes"] else "no single version")
+            version = pk["version"] or "no single version"
             lines.append("%-24s %-14s %s" % (c["name"], name, version))
             for f in pk["forms"]:
                 req = f["requirement"]

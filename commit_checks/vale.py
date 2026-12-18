@@ -62,29 +62,13 @@ def environment() -> Dict[str, str]:
     return env
 
 
-def _drop_old_copy(root: str, styles: str, tracked) -> None:
-    """Delete the HouseStyle folder an earlier release downloaded into the repository, so its rules that the bundled set
-    no longer has cannot go on running. Only a folder with this check's own `.pin` stamp naming the old package, and
-    with no tracked file, is touched."""
-    old = os.path.join(styles, "HouseStyle")
-    stamp = os.path.join(old, ".pin")
-    rel = os.path.relpath(old, root).replace(os.sep, "/")
-    if os.path.islink(old) or not os.path.isfile(stamp) or any(p.startswith(rel + "/") for p in tracked):
-        return
-    with open(stamp, encoding="utf-8", errors="replace") as fh:
-        if "house-style/releases/" in fh.read():
-            shutil.rmtree(old)
-
-
-def _sync(exe: str, root: str, ini: str, tracked) -> None:
+def _sync(exe: str, root: str, ini: str) -> None:
     """Install what the repository's own configuration names (grammars, other packages); offline when nothing changed."""
     with open(ini, encoding="utf-8") as fh:
         text = fh.read()
     found = STYLES_PATH_LINE.search(text)
     if not found:
         raise CheckError(".vale.ini has no StylesPath; set one (grammars are installed there), e.g. StylesPath = .vale/styles")
-    if "house-style/releases/" not in text:
-        _drop_old_copy(root, os.path.join(root, found.group("path")), tracked)
     try:
         proc = subprocess.run([exe, "sync", "--if-needed"], cwd=root, capture_output=True, timeout=_timeout(), env=environment())
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -119,7 +103,7 @@ def check_vale(ctx) -> List[Finding]:
     ini = os.path.join(ctx.root, ".vale.ini")
     command = [exe, "--output=line"]
     if os.path.isfile(ini):
-        _sync(exe, ctx.root, ini, tracked)
+        _sync(exe, ctx.root, ini)
     else:
         command.append("--config=" + DEFAULT_CONFIG)
     out: List[Finding] = []

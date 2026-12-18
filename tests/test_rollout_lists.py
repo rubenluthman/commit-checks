@@ -63,7 +63,7 @@ class TestListRules(JudarnBase):
 
     def test_a_package_with_no_requested_name_and_no_pin_is_not_touched(self):
         self.make_consumer("alpha")
-        self.make_consumer("beta", checks=False, vale="v0.3.4")
+        self.make_consumer("beta", checks=False, evals="v1.0.0")
         proc = self.roll(None, pins={"commit-checks": "v1.1.0"})
         self.assertPasses(proc)
         self.assertIn("1 listed repository does not name commit-checks; not touched.", proc.stdout)

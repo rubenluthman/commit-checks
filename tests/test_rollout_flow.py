@@ -82,7 +82,7 @@ class TestLatest(FlowBase):
         self.assertEqual(self.settings(a)["version"], "v1.10.0")
 
     def test_latest_with_no_tags_is_an_error(self):
-        self.make_consumer("alpha", checks=False, vale="v0.3.4")
+        self.make_consumer("alpha", checks=False, evals="v1.0.0")
         bare = os.path.join(self.tmp, "untagged")
         os.makedirs(bare)
         git(bare, "init", "-q", "-b", "main")
@@ -91,7 +91,7 @@ class TestLatest(FlowBase):
         write(os.path.join(bare, "x.txt"), "x\n")
         git(bare, "add", "-A")
         git(bare, "commit", "-q", "-m", "one")
-        proc = self.roll(None, "--apply", pins={"house-style": "latest"}, env={"HOUSE_STYLE_PATH": bare})
+        proc = self.roll(None, "--apply", pins={"ai-output-evals": "latest"}, env={"AI_OUTPUT_EVALS_PATH": bare})
         self.assertErrors(proc, "no release tag")
 
     def test_latest_missing_on_origin_is_an_error_and_edits_nothing(self):
@@ -143,13 +143,19 @@ class TestWaits(FlowBase):
 
 class TestFullVerifyOnlyWhenNeeded(FlowBase):
     def test_a_move_of_check_tools_alone_never_starts_the_full_script(self):
-        a = self.make_consumer("alpha", tag="v1.0.0", verify=VERIFY_FAIL, vale="v0.3.4")
-        # v1.0.0 -> v1.0.1 leaves the loader as it is; house-style moves too. VERIFY_FAIL would fail the run if it ran.
-        proc = self.roll(None, "--apply", pins={"commit-checks": "v1.0.1", "house-style": "v0.3.6"})
+        a = self.make_consumer("alpha", tag="v1.0.0", verify=VERIFY_FAIL)
+        # v1.0.0 -> v1.0.1 leaves the loader as it is. VERIFY_FAIL would fail the run if it ran.
+        proc = self.roll(None, "--apply", pins={"commit-checks": "v1.0.1"})
         self.assertPasses(proc)
         self.assertEqual(self.settings(a)["version"], "v1.0.1")
         self.assertEqual(git(a, "status", "--porcelain"), "")
         self.assertNotIn("verify_commit", proc.stdout)
+
+    def test_a_move_of_another_pin_with_the_check_tools_starts_the_full_script(self):
+        a = self.make_consumer("alpha", tag="v1.0.0", verify=VERIFY_OK, evals="v1.0.0")
+        proc = self.roll(None, "--apply", pins={"commit-checks": "v1.0.1", "ai-output-evals": "v1.1.0"})
+        self.assertPasses(proc)
+        self.assertEqual(self.verify_runs(a), ["run"])
 
     def test_a_changed_loader_starts_the_full_script(self):
         a = self.make_consumer("alpha", verify=VERIFY_OK)
@@ -223,7 +229,7 @@ class TestChecksEntry(FlowBase):
 
     def test_a_pin_without_a_checks_entry_still_needs_the_full_script(self):
         a = self.both("alpha", verify=VERIFY_OK)
-        self.consumers[-1]["checks"] = {"house-style": self.command(a, fail=False)}
+        self.consumers[-1]["checks"] = {"markdown-engine": self.command(a, fail=False)}
         self.assertPasses(self.judarn_roll("--apply", pins={"judarn": "v1.1.0"}))
         self.assertEqual(self.verify_runs(a), ["run"])
 
