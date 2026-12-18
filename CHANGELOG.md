@@ -3,6 +3,7 @@
 ## [0.11.0] - Unreleased
 
 - `roll-out` runs a consumer's `test` command before its commits and records the pass, so the push no longer runs the gate inside its 5-minute limit; a failing gate leaves no commit behind. See [roll-out](docs/commands.md).
+- A machine can name the Python the checks run on: `git config --global commit-checks.python /absolute/path`. Without it nothing changes; CI now also tests Python 3.15 and the next pre-release. The loader changed, so `roll-out` replaces each consumer's `scripts/commit-checks` and runs its full verify once. See [Choosing the Python](docs/settings.md#choosing-the-python).
 
 ## [0.10.0] - 2026-12-17
 

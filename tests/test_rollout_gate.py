@@ -124,3 +124,20 @@ class TestGateBeforeCommit(GateFlowBase):
         self.assertIn("test set but no scripts/commit-checks", proc.stdout)
         self.assertEqual(self.count(counter), 0)
         self.assertUntouched(root, head)
+
+
+class TestGateTimeoutNamesTheStep(GateFlowBase):
+    def test_a_passed_record_past_the_limit_is_named_in_the_timeout_line(self):
+        from unittest import mock
+        from commit_checks import rollout
+        root = os.path.join(self.tmp, "slow")
+        write(os.path.join(root, rollout.LOADER_FILE), "#!/bin/sh\nsleep 30\n")
+        os.chmod(os.path.join(root, rollout.LOADER_FILE), 0o755)
+        with mock.patch.dict(os.environ, {rollout.VERIFY_TIMEOUT_ENV: "1"}):
+            run = rollout.Run(True, False, os.path.join(self.tmp, "logs"))
+        os.makedirs(run.log_dir, exist_ok=True)
+        with self.assertRaises(rollout.VerifyTimeout) as caught:
+            rollout._run_test_gate("slow", root, "true", run)
+        line = rollout._timeout_line(caught.exception, "the test command")  # what _apply_recorded still holds
+        self.assertIn("passed record", line)
+        self.assertNotIn("the test command", line)

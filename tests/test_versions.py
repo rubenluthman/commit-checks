@@ -36,6 +36,16 @@ class VersionTests(unittest.TestCase):
                     with self.subTest(path=path, tool=tool, pattern=pattern):
                         self.assertEqual(set(re.findall(pattern, text)), {want})
 
+    def test_ci_tests_the_fallback_the_named_python_and_the_next_pre_release(self):
+        with open(os.path.join(PKG, ".github/workflows/ci.yml"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("python: system", text)  # the system 3.9, the loader's fallback
+        self.assertIn("(3, 9)", text)
+        self.assertEqual(len(re.findall(r'python: "3\.15"', text)), 2)
+        self.assertEqual(len(re.findall(r'python: "3\.16"', text)), 1)
+        self.assertIn("allow-prereleases: true", text)
+        self.assertNotIn("continue-on-error", text)
+
 
 if __name__ == "__main__":
     unittest.main()

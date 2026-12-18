@@ -586,9 +586,15 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
 class VerifyTimeout(Exception):
     """The verification ran past its limit and its whole process group was stopped."""
 
-    def __init__(self, limit: float, waited: float, output: str, log: str):
+    def __init__(self, limit: float, waited: float, output: str, log: str, step: Optional[str] = None):
         super().__init__("verification timed out")
-        self.limit, self.waited, self.output, self.log = limit, waited, output, log
+        self.limit, self.waited, self.output, self.log, self.step = limit, waited, output, log, step
+
+
+def _timeout_line(late: VerifyTimeout, what: Optional[str]) -> str:
+    """The CHECKS FAIL text for a verification past its limit: it names the step that ran past it."""
+    return "%s %s and was stopped; files restored; log: %s" % (
+        late.step or what or VERIFY_SCRIPT, _past_limit_text(late.limit, late.waited), late.log)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -732,7 +738,7 @@ def _run_test_gate(name: str, root: str, test: str, run: Run) -> Tuple[int, str,
         code, output, timed_out, waited = _watched(argv, root, log, run.verify_timeout, run.wait_stale, None)
         run.add_waited(name, waited)
         if timed_out:
-            raise VerifyTimeout(run.verify_timeout, waited, output, log)
+            raise VerifyTimeout(run.verify_timeout, waited, output, log, what)
         if code == 0 and what == "passed record" and "not recorded" in output:
             return 1, output, what + " (the pass was not recorded)"
         if code != 0:
@@ -878,8 +884,7 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
                     what = VERIFY_SCRIPT
                     code, output, log = _verify(name, root, run)
             except VerifyTimeout as late:
-                failure = Result(name, "checks fail", "%s %s and was stopped; files restored; log: %s"
-                                 % (what or VERIFY_SCRIPT, _past_limit_text(late.limit, late.waited), late.log), [_tail(late.output)] + notes)
+                failure = Result(name, "checks fail", _timeout_line(late, what), [_tail(late.output)] + notes)
                 code = 0
             phase = "commit"
             if failure is None and code != 0:

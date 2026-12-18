@@ -24,13 +24,18 @@ jobs:
             vale: macOS_arm64
             valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
           - os: ubuntu-latest
-            python: "3.13"
+            python: "3.15"
             vale: Linux_64-bit
             valesha: 7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
           - os: macos-latest
-            python: "3.13"
+            python: "3.15"
             vale: macOS_arm64
             valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
+          # The next CPython pre-release. A failure here fails the run like any other row.
+          - os: ubuntu-latest
+            python: "3.16"
+            vale: Linux_64-bit
+            valesha: 7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
     name: test (${{ matrix.os }}, ${{ matrix.python }} python)
     runs-on: ${{ matrix.os }}
     steps:
@@ -41,6 +46,7 @@ jobs:
         if: matrix.python != 'system'
         with:
           python-version: ${{ matrix.python }}
+          allow-prereleases: true
       - name: Use the system python3
         if: matrix.python == 'system'
         run: |
@@ -66,7 +72,7 @@ jobs:
       - name: Canary
         run: python3 -B tests/canary.py
       - name: This repository's own checks
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.15'
         env:
           COMMIT_CHECKS_PRIVATE_NAMES: ${{ secrets.COMMIT_CHECKS_PRIVATE_NAMES }}
           GITHUB_TOKEN: ${{ github.token }}

@@ -6,6 +6,18 @@ How the loader finds the pinned release, and every key of `.commit-checks.json`.
 
 The loader gets the exact pinned version, from a local clone named by `COMMIT_CHECKS_PATH` or `git config --global commit-checks.path`, or else from `source`, and fails if the tag does not point at the pinned commit ID. `verify` fails when the repository's loader differs from the pinned release's template.
 
+## Choosing the Python
+
+The loader runs the checks on the Python that started it, normally the `python3` on `PATH`. A machine can name another: `git config --global commit-checks.python /absolute/path/to/python`. The value is an absolute path to an executable that takes Python's options (a Python, or a launcher script that passes them on); `~` is expanded. The loader reads it on every run and runs `run_checks.py` directly under it, so the choice costs no extra Python start. With the setting absent, nothing changes: CI and machines that do not set it run as before.
+
+A value that is relative, missing, not a file or not executable, or an executable the system refuses to start, prints one line and the checks run on the Python that started the loader:
+
+```text
+commit-checks: commit-checks.python names <path>, which cannot run (<reason>); using <that Python>
+```
+
+A named Python that starts and then fails, for example one that crashes or exits 1, fails the hook. The loader does not probe it first, because a probe would cost a Python start on every hook, and it never falls back after the checks have started.
+
 ## Allowing a finding
 
 Add an entry to `allow` with a rule (a betterleaks rule ID, or a check name such as `secrets`, `emails` or `secret-files`), a path pattern and a written reason. All three are required. Inline `betterleaks:allow` and `gitleaks:allow` comments and `.betterleaksignore` and `.gitleaksignore` files are ignored on purpose.

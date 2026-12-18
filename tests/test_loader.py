@@ -240,8 +240,8 @@ class VisibilityTests(Base):
         self.assertNotIn("ResourceWarning", proc.stderr)
 
 
-class HookRootTests(LoaderBase):
-    """The loader runs inside real hooks, in a main checkout and in a linked worktree."""
+class HookBase(LoaderBase):
+    """Helpers for tests that run the loader inside real hooks; no tests of its own."""
 
     def hooked(self, r, source=None):
         self.adopt(r, source=source)
@@ -252,16 +252,19 @@ class HookRootTests(LoaderBase):
         r.git("add", ".githooks")
         r.git("commit", "-q", "-m", "chore: start", env={"COMMIT_CHECKS_PATH": self.src, "CI": "1"})
 
-    def commit_in(self, path, rel, local=True):
+    def commit_in(self, path, rel, local=True, extra_env=None):
         with open(os.path.join(path, rel), "w") as fh:
             fh.write("hello\n")
-        extra = {"CI": "1"}
+        extra = dict({"CI": "1"}, **(extra_env or {}))
         if local:
             extra["COMMIT_CHECKS_PATH"] = self.src
         env = env_for(extra=extra)
         run = lambda *a: subprocess.run(["git"] + list(a), cwd=path, capture_output=True, text=True, env=env)
         run("add", rel)
         return run("commit", "-q", "-m", "chore: add " + rel)
+
+class HookRootTests(HookBase):
+    """The loader runs inside real hooks, in a main checkout and in a linked worktree."""
 
     def test_a_commit_through_the_hooks_passes_in_a_main_checkout(self):
         r = self.repo()
@@ -328,3 +331,98 @@ class HookRootTests(LoaderBase):
         proc = subprocess.run([sys.executable, r.path("tools/commit-checks"), "verify"], cwd=r.root,
                               capture_output=True, text=True, env=e)
         self.assertErrors(proc, "must live at")
+
+
+class LoaderPythonTests(HookBase):
+    """git config --global commit-checks.python names the Python the package runs on. GIT_CONFIG_GLOBAL points at a
+    file in a temp folder in every test, never at the real global config."""
+    CHECK = "loader-python"
+
+    def setUp(self):
+        super().setUp()
+        self.work = tempfile.mkdtemp(prefix="cc-pyset-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.log = os.path.join(self.work, "log")
+
+    def setting(self, value=None):
+        """The environment with a global config that names `value` (nothing when None)."""
+        cfg = os.path.join(self.work, "gitconfig")
+        with open(cfg, "w") as fh:
+            if value is not None:
+                fh.write("[commit-checks]\n\tpython = %s\n" % value)
+        return {"GIT_CONFIG_GLOBAL": cfg, "LOG": self.log, "REAL": sys.executable}
+
+    def script(self, name, body, mode=0o755):
+        path = os.path.join(self.work, name)
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\n" + body)
+        os.chmod(path, mode)
+        return path
+
+    def logged(self):
+        if not os.path.exists(self.log):
+            return ""
+        with open(self.log) as fh:
+            return fh.read()
+
+    def notices(self, proc):
+        return [line for line in proc.stderr.splitlines() if "commit-checks.python names" in line]
+
+    def test_with_the_setting_absent_a_warm_run_makes_two_git_calls(self):
+        r = self.repo()
+        self.adopt(r)
+        env = self.setting()
+        self.assertPasses(self.load(r, env=env))  # fills the cache
+        stub = os.path.join(r.root, ".git", "commit-checks", self.commit, "run_checks.py")
+        with open(stub, "w") as fh:
+            fh.write("import sys\nsys.exit(0)\n")  # only the loader's own git calls are left to count
+        os.makedirs(os.path.join(self.work, "fakebin"))
+        self.script("fakebin/git", 'echo "$*" >> "$LOG"\nexec "$REAL_GIT" "$@"\n')
+        env.update({"REAL_GIT": shutil.which("git"), "PATH": os.path.join(self.work, "fakebin") + os.pathsep + os.environ["PATH"]})
+        proc = self.load(r, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        calls = self.logged().splitlines()
+        self.assertEqual(len(calls), 2, calls)
+
+    def test_a_named_python_runs_the_package(self):
+        r = self.repo()
+        self.hooked(r)
+        wrapper = self.script("py", 'echo "$@" >> "$LOG"\n"$REAL" -c \'import sys; print(sys.version)\' >> "$LOG"\nexec "$REAL" "$@"\n')
+        proc = self.commit_in(r.root, "a.txt", extra_env=self.setting(wrapper))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        log = self.logged()
+        self.assertIn("run_checks.py", log)
+        self.assertIn(sys.version, log)
+
+    def test_a_missing_file_falls_back_with_one_notice(self):
+        r = self.repo()
+        self.adopt(r)
+        proc = self.load(r, env=self.setting(os.path.join(self.work, "no-such-python")))
+        self.assertPasses(proc)
+        self.assertEqual(len(self.notices(proc)), 1, proc.stderr)
+        self.assertIn("no such file", proc.stderr)
+
+    def test_a_file_that_is_not_executable_falls_back_with_one_notice(self):
+        r = self.repo()
+        self.adopt(r)
+        plain = self.script("plain", "exit 0\n", mode=0o644)
+        proc = self.load(r, env=self.setting(plain))
+        self.assertPasses(proc)
+        self.assertEqual(len(self.notices(proc)), 1, proc.stderr)
+        self.assertIn("not executable", proc.stderr)
+
+    def test_a_relative_path_falls_back_with_one_notice(self):
+        r = self.repo()
+        self.adopt(r)
+        proc = self.load(r, env=self.setting("python3"))
+        self.assertPasses(proc)
+        self.assertEqual(len(self.notices(proc)), 1, proc.stderr)
+
+    def test_a_named_python_that_fails_fails_the_hook(self):
+        r = self.repo()
+        self.hooked(r)
+        failing = self.script("bad", 'echo ran >> "$LOG"\nexit 1\n')
+        proc = self.commit_in(r.root, "a.txt", extra_env=self.setting(failing))
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("ran", self.logged())
+        self.assertEqual(len(self.notices(proc)), 0)

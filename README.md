@@ -39,7 +39,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
 ## Requirements
 
-`git` and Python 3.9 or newer (the one that ships with macOS works). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, comes from `scripts/commit-checks install-tools`, which downloads the release archive and checks its SHA-256. A repository with tracked Markdown also needs [Vale](https://vale.sh) 3.30.0 or later. Nothing else.
+`git` and Python 3.9 or newer (the one that ships with macOS works; a machine can name a newer one with `git config --global commit-checks.python`, see [Settings](docs/settings.md#choosing-the-python)). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, comes from `scripts/commit-checks install-tools`, which downloads the release archive and checks its SHA-256. A repository with tracked Markdown also needs [Vale](https://vale.sh) 3.30.0 or later. Nothing else.
 
 ## Install
 

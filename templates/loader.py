@@ -3,7 +3,8 @@
 
 Reads .commit-checks.json (release tag and exact commit), gets that exact version from the local
 package folder (COMMIT_CHECKS_PATH, or git config --global commit-checks.path) or else from the settings' source URL,
-checks the commit ID, and runs it. Any mismatch fails. Do not edit: `commit-checks verify` fails
+checks the commit ID, and runs it on the Python this machine names (git config --global commit-checks.python, an
+absolute path), else on the Python that started the loader. Any mismatch fails. Do not edit: `commit-checks verify` fails
 when this file differs from the pinned release's template.
 """
 import json
@@ -58,11 +59,37 @@ def export(repo, commit, dest):
         fh.write(commit + "\n")
 
 
+def named_python():
+    """The Python this machine names, or None. A value that cannot run prints one notice line and counts as none."""
+    code, value, err = git(["config", "--global", "--type=path", "--get", "commit-checks.python"], clean=True)
+    if code == 1 and not value:
+        return None  # the setting is absent
+    if code != 0:
+        return refuse(value, "git config failed: %s" % (err[:100] or "exit %d" % code))
+    if not os.path.isabs(value):
+        return refuse(value, "not an absolute path")
+    if not os.path.exists(value):
+        return refuse(value, "no such file")
+    if not os.path.isfile(value):
+        return refuse(value, "not a file")
+    if not os.access(value, os.X_OK):
+        return refuse(value, "not executable")
+    return value
+
+
+def refuse(value, reason):
+    sys.stderr.write("commit-checks: commit-checks.python names %s, which cannot run (%s); using %s\n"
+                     % (value, reason, sys.executable))
+    return None
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    code, root, _ = git(["rev-parse", "--show-toplevel"], cwd=here, clean=True)
-    if code != 0 or not root:
+    code, out, _ = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], cwd=here, clean=True)
+    lines = out.split("\n")
+    if code != 0 or len(lines) != 2 or not lines[0]:
         die("not inside a git repository")
+    root, common = lines
     if os.path.realpath(here) != os.path.realpath(os.path.join(root, "scripts")):
         die("this loader must live at <repository root>/scripts/commit-checks")
     try:
@@ -73,8 +100,6 @@ def main():
         die("cannot read version and commit from .commit-checks.json: %s" % exc)
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         die("settings: commit must be a full 40-character commit ID")
-    _c, common, _e = git(["rev-parse", "--git-common-dir"], cwd=root, clean=True)
-    common = common if os.path.isabs(common) else os.path.normpath(os.path.join(root, common))
     cache = os.path.join(common, "commit-checks", commit)
     marker = os.path.join(cache, ".commit")
     ok = False
@@ -115,7 +140,14 @@ def main():
             if tmp_clone:
                 shutil.rmtree(tmp_clone, ignore_errors=True)
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONSAFEPATH")}
-    os.execve(sys.executable, [sys.executable, "-s", "-B", os.path.join(cache, "run_checks.py")] + sys.argv[1:], env)
+    script = os.path.join(cache, "run_checks.py")
+    named = named_python()
+    if named:
+        try:
+            os.execve(named, [named, "-s", "-B", script] + sys.argv[1:], env)
+        except OSError as exc:
+            refuse(named, str(exc))
+    os.execve(sys.executable, [sys.executable, "-s", "-B", script] + sys.argv[1:], env)
 
 
 main()

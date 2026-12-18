@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Shared commit checks, loaded by other repositories at a pinned release. Python standard library only, Python 3.9 compatible (no `match`, no `X | Y` types at run time).
+Shared commit checks, loaded by other repositories at a pinned release. Python standard library only, Python 3.9 compatible (no `match`, no `X | Y` types at run time), because the system Python on a Mac is 3.9 and is the fallback when a machine names no other (`commit-checks.python`).
 
 - This repository is public. Never name a private project, a person, a school, a machine detail or a home path in files, commit messages or tags. Commit with the GitHub noreply address.
 - The house style rules live only in `commit_checks/styles/HouseStyle/*.yml`, each with a `message` stating its reason; the paragraph repositories copy lives only in `docs/house-style.md`. Never write a literal em dash; the fixtures in `tests/house_style/` use `@@EMDASH@@`.
