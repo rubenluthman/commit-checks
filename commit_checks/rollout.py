@@ -712,6 +712,34 @@ def _verify(name: str, root: str, run: Run) -> Tuple[int, str, str]:
     return code, output, log
 
 
+def _test_setting(root: str) -> Optional[str]:
+    """The consumer's `test` setting, or None. Pins never change it, so the file as it is on disk is the staged one.
+    An unreadable file counts as no setting: `commit-checks verify` fails closed on it."""
+    try:
+        with open(os.path.join(root, ".commit-checks.json"), encoding="utf-8") as fh:
+            value = json.load(fh).get("test")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _run_test_gate(name: str, root: str, test: str, run: Run) -> Tuple[int, str, str]:
+    """Run the consumer's `test` command as `sh -c`, then record the pass with its loader, so the push finds the tree
+    recorded and runs nothing. Returns (exit code, output, what ran last); a missing record is exit 1. A run past the
+    verify limit raises VerifyTimeout."""
+    log = run.log_path(name)
+    for what, argv in (("the test command", ["sh", "-c", test]), ("passed record", ["./" + LOADER_FILE, "passed", "record"])):
+        code, output, timed_out, waited = _watched(argv, root, log, run.verify_timeout, run.wait_stale, None)
+        run.add_waited(name, waited)
+        if timed_out:
+            raise VerifyTimeout(run.verify_timeout, waited, output, log)
+        if code == 0 and what == "passed record" and "not recorded" in output:
+            return 1, output, what + " (the pass was not recorded)"
+        if code != 0:
+            return code, output, what
+    return 0, output, what
+
+
 def _logged(name: str, root: str, argv: List[str], run: Run) -> Tuple[int, str]:
     """Run one short command in the consumer, append its output to the log. A command that cannot run or runs past
     QUICK_TIMEOUT, waits not counted, is a failure, never a pass."""
@@ -797,10 +825,14 @@ def _stopped(exc: BaseException, detail: str) -> None:
         exc.detail = detail  # type: ignore[attr-defined]
 
 
-def _verification_plan(entry: dict, updates: List[Planned], paths: List[str]) -> Tuple[bool, List[Tuple[str, List[str]]]]:
+def _verification_plan(entry: dict, updates: List[Planned], paths: List[str],
+                       test: Optional[str] = None) -> Tuple[bool, List[Tuple[str, List[str]]]]:
     """(run the full script, `checks` commands to run instead). A move of only check tools needs `commit-checks verify`
     alone. Any other pin needs the full script, unless every such pin has a `checks` entry; a changed loader or verify
-    script always needs the full script."""
+    script always needs the full script. A consumer with a `test` setting always needs the full run: its push would
+    otherwise run the gate inside the push limit."""
+    if test:
+        return True, []
     checks = entry.get("checks", {})
     others = [t.name for t, _g, _p in updates if t.name not in CHEAP_PINS]
     if LOADER_FILE in paths or VERIFY_SCRIPT in paths or any(n not in checks for n in others):
@@ -816,8 +848,9 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
     phase = "edit"
     have_loader = os.path.isfile(os.path.join(root, LOADER_FILE))
     have_script = os.path.isfile(os.path.join(root, VERIFY_SCRIPT))
-    full, commands = _verification_plan(entry, updates, paths)
-    run.begin(name, have_loader or (full and have_script))
+    test = _test_setting(root)
+    full, commands = _verification_plan(entry, updates, paths, test)
+    run.begin(name, have_loader or (full and (have_script or bool(test))))
     try:
         if collab:
             _git(root, "checkout", "-q", "-b", PR_BRANCH)
@@ -833,17 +866,25 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
         if failure is None:
             failure = _quick_checks(name, root, run, commands, notes, have_loader)
         code = 0
-        if failure is None and full and have_script:
+        if failure is None and test and not have_loader:
+            failure = Result(name, "checks fail", "test set but no %s, so the pass cannot be recorded; files restored" % LOADER_FILE, notes)
+        elif failure is None and full and (have_script or test):
+            what = test and "the test command"
             try:
-                code, output, log = _verify(name, root, run)
+                if test:
+                    code, output, what = _run_test_gate(name, root, test, run)
+                    log = run.log_path(name)
+                else:
+                    what = VERIFY_SCRIPT
+                    code, output, log = _verify(name, root, run)
             except VerifyTimeout as late:
                 failure = Result(name, "checks fail", "%s %s and was stopped; files restored; log: %s"
-                                 % (VERIFY_SCRIPT, _past_limit_text(late.limit, late.waited), late.log), [_tail(late.output)] + notes)
+                                 % (what or VERIFY_SCRIPT, _past_limit_text(late.limit, late.waited), late.log), [_tail(late.output)] + notes)
                 code = 0
             phase = "commit"
             if failure is None and code != 0:
                 status = "needs a version bump" if BUMP_HINT in output else "checks fail"
-                failure = Result(name, status, "%s failed (exit %d); files restored; log: %s" % (VERIFY_SCRIPT, code, log),
+                failure = Result(name, status, "%s failed (exit %d); files restored; log: %s" % (what, code, log),
                                  [_tail(output)] + notes)
         elif failure is None and full:
             notes = notes + ["no %s; only the commit hooks checked this" % VERIFY_SCRIPT]
