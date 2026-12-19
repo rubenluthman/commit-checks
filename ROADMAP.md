@@ -3,6 +3,7 @@
 ## Active for consumers
 
 - Refuse a push while CI will fail for want of the private-names secret. A repository whose `.commit-checks.json` sets `"visibility": "public"` fails every CI run of the `private-names` check until its `COMMIT_CHECKS_PRIVATE_NAMES` secret is set, and nothing says so before the push: one consumer failed 11 runs in a row this way before the secret was added. Have the pre-push gate check once per repository, and remember the answer, that the secret exists (`gh secret list`), and refuse with the command that sets it; with `gh` missing or offline and no remembered answer, refuse and say why, because no check here may turn an error into a pass (`AGENTS.md`). Done when a test repository set public with no secret is refused at push, one with the secret passes, and the check adds no network call after the first.
+- Let a repository use its own name when it is on the private-names list. The list holds unreleased project names so that no public repository mentions them, but a private project that is written as going public then fails on its own name in nearly every file (between 800 and 1,600 lines in each of three apps, counted 2026-12-19). Inside a repository, skip the patterns that match its own name, so a mention of another private project still fails. Done when a repository with `"visibility": "going-public"` passes with its own name in its files and fails on a planted mention of another listed name.
 
 ## Active in the package
 
