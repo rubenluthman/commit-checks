@@ -2,6 +2,8 @@
 
 ## Active for consumers
 
+- Refuse a push while CI will fail for want of the private-names secret. A repository whose `.commit-checks.json` sets `"visibility": "public"` fails every CI run of the `names` check until its `COMMIT_CHECKS_PRIVATE_NAMES` secret is set, and nothing says so before the push: one consumer failed 11 runs in a row this way before the secret was added. Have the pre-push gate check once per repository, and remember the answer, that the secret exists (`gh secret list`), and refuse with the command that sets it; with `gh` missing or offline, say so and let the push go. Done when a test repository set public with no secret is refused at push, one with the secret passes, and the check adds no network call after the first.
+
 ## Active in the package
 
 - Compare the local Vale version with the one CI installs. The `vale` check accepts any Vale from 3.30.0 on, while the workflow installs exactly 3.30.0, so a newer local Vale can pass text that CI then flags. Done when a local run whose Vale differs from the version in `templates/workflows/commit-checks.yml` says so (a notice or a failure, chosen in the plan), shown with a fake Vale of another version. Prior work: the house-style package's rule tests required the two to be equal; not searched further. Lead: the CI workflow already downloads Vale by release with a sha256 per platform (`.github/workflows/ci.yml`); running that same pinned binary locally would remove the drift without brew. Vale's npm package (`@vale-cli/vale`, since 3.30.0) does the same but would add npm to Swift repositories. The betterleaks switch adds `install-tools`, a pinned and checksummed tool table; Vale can join it.
