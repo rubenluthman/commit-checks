@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.12.0] - Unreleased
+## [0.12.0] - 2026-12-19
 
 - `roll-out` keeps the house-style paragraph in a consumer's tracked Markdown current: it replaces each marked copy, and each unmarked copy of an earlier wording, with the release's paragraph, markers included, and notes a reworded copy it leaves alone. See [Rolling out a release](docs/commands.md#rolling-out-a-release).
 - Removed the `house-style` pin type: `--pin house-style=…` and the `house-style` package name in a list are refused now, and the migrations for the downloaded style package are gone.
