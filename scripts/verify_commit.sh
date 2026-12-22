@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Full verification: the test suite, the canary run, and this repository's own checks.
-# The suite starts about 1,000 child processes and builds 6,000-file repositories; run one heavy job at a time.
+# The tests run side by side, one process each, on every core, and build 6,000-file repositories; run one heavy job at a time.
 main() {
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -13,9 +13,9 @@ if PYTHONPATH=. python3 -B -m commit_checks docs-only; then
   echo "1-2. Skipping the tests and the canary: docs-only change."
 else
   echo "1. Tests..."
-  heavy python3 -B -m unittest discover -s tests -q || fail "tests failed"
+  heavy python3 -B tests/run.py || fail "tests failed"
 
-  echo "2. Canary (every scanner reports nothing; the suite must fail for every check)..."
+  echo "2. Canary (every scanner reports nothing; a test must fail for every check)..."
   heavy python3 -B tests/canary.py || fail "canary failed"
 fi
 
