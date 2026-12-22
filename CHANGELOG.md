@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.13.0] - Unreleased
+## [0.13.0] - 2026-12-22
 
 - A repository's own commands in `pre-commit` and `pre-push` run without Git's variables, so a test that makes a scratch repository there no longer changes the repository being committed to. `roll-out` updates each hook whose part above the marker is unchanged; otherwise copy it by hand. See [the variables](docs/checks.md#your-own-commands-run-without-gits-variables).
 - New checks: `agents-shape` keeps the root `AGENTS.md` in [one shape](docs/checks.md#agentsmd-keeps-one-shape), so allow extra sections (`agents-section:<name>`) before moving to this release, and `pre-push` refuses a push from a public repository whose [private-names secret](docs/checks.md#the-ci-secret-is-checked-before-a-push) is missing or stale. The `vale` check runs a pinned Vale 3.30.0 and none from `PATH`: run `scripts/commit-checks install-tools` once on each machine. See [The house style](docs/house-style.md#local-runs-without-vale).
