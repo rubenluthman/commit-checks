@@ -25,6 +25,8 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | decision records | Records in `docs/decisions/` (`NNN-title.md`) or `docs/adr/` (`NNNN-title.md`), and their index, that break the format (title, `Status: Active · Date` line, four headings, no em dash); `Retired` fails, because a record that no longer applies is deleted. Both folders at once fail |
 | decision record citations | In a repository with decision records, a `D-NNN` (with `docs/decisions/`) or `ADR-NNNN` (with `docs/adr/`) in any tracked text file (except `CHANGELOG.md`) with no record of that number. Cite another repository's record in words (`handbook decision record 19`), or cover the line with an `allow` entry for `adr-cites` |
 | README shape | The root `README.md` with a first line that is not a level-1 heading, a badge image, a horizontal rule outside code fences, more than 100 lines (`readme_max_lines` changes the limit), or, where a `LICENSE` file exists, a last `##` section that is not the license |
+| AGENTS.md shape | A root `AGENTS.md` without the title `# AGENTS.md`, one paragraph, `## Commands` (opening with the two set lines) and `## Rules` as its first sections, or longer than 60 lines; any other section not allowed by name. See [docs/checks.md](docs/checks.md#agentsmd-keeps-one-shape) |
+| CI secret | At push, in a public or going-public repository whose workflow reads `COMMIT_CHECKS_PRIVATE_NAMES`: that secret missing or older than the local private-names list. See [docs/checks.md](docs/checks.md#the-ci-secret-is-checked-before-a-push) |
 | house style | Promotional and filler phrasing, em dashes and headings out of sentence case in Markdown, plus any other Vale alert or warning (all but a missing-grammar notice); see [docs/house-style.md](docs/house-style.md) |
 | versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
 | release tags | Lightweight release tags |
@@ -62,9 +64,9 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
 ## Using it yourself
 
-The safety checks suit any project: secrets, home paths, emails, secret files, merge markers and links. The house style, README shape, decision-record format and commit subjects are my own choices.
+The safety checks suit any project: secrets, home paths, emails, secret files, merge markers and links. The house style, README shape, `AGENTS.md` shape, decision-record format and commit subjects are my own choices.
 
-To keep the safety checks alone, turn the others off in `.commit-checks.json`: `"vale": {"globs": []}` for the house style, `"conventional_commits": false` for commit subjects, and [`allow` entries](docs/settings.md) for `readme-shape` and `dashes-plain` (em dashes in scripts and config files). Decision records are only checked if you have them. To change the rules themselves, fork the repository; the license is MIT.
+To keep the safety checks alone, turn the others off in `.commit-checks.json`: `"vale": {"globs": []}` for the house style, `"conventional_commits": false` for commit subjects, and [`allow` entries](docs/settings.md) for `readme-shape`, `agents-shape` and `dashes-plain` (em dashes in scripts and config files). Decision records are only checked if you have them. To change the rules themselves, fork the repository; the license is MIT.
 
 ## Reference
 

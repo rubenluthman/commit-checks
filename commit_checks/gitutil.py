@@ -50,6 +50,20 @@ def git_common_dir(root: str) -> str:
     return out if os.path.isabs(out) else os.path.normpath(os.path.join(root, out))
 
 
+def state_path(root: str, name: str) -> str:
+    """Where commit-checks remembers something about a repository, shared by its worktrees."""
+    return os.path.join(git_common_dir(root), "commit-checks", name)
+
+
+def write_state(path: str, text: str) -> None:
+    """Replace the file in one step, so a reader never sees half of it."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".%d.tmp" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
 def split_z(data: bytes) -> List[str]:
     return [p.decode("utf-8", "surrogateescape") for p in data.split(b"\0") if p]
 

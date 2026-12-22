@@ -28,7 +28,7 @@ def _test_command(conf) -> str:
 
 
 def _store(root: str) -> str:
-    return os.path.join(gitutil.git_common_dir(root), "commit-checks", "passed")
+    return gitutil.state_path(root, "passed")
 
 
 def _read(root: str) -> List[str]:
@@ -80,12 +80,7 @@ def record(root: str, conf, tree: str = "") -> str:
     _test_command(conf)
     tree = tree or code_tree(root, conf.data)
     lines = [ln for ln in _read(root) if ln != tree] + [tree]
-    path = _store(root)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".%d.tmp" % os.getpid()
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines[-KEEP:]) + "\n")
-    os.replace(tmp, path)
+    gitutil.write_state(_store(root), "\n".join(lines[-KEEP:]) + "\n")
     return tree
 
 

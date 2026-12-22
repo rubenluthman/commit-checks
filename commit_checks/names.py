@@ -21,12 +21,17 @@ def parse(text: str) -> List[str]:
     return names
 
 
+def list_path() -> str:
+    """The local list file, whether or not it exists."""
+    return os.path.expanduser(os.environ.get(ENV_FILE) or DEFAULT_FILE)
+
+
 def load(required: bool) -> List[str]:
     """One case-insensitive regular expression per line. Missing or empty fails when required."""
     content = os.environ.get(ENV_CONTENT, "")
     source = "the %s secret" % ENV_CONTENT
     if not content.strip():
-        path = os.path.expanduser(os.environ.get(ENV_FILE) or DEFAULT_FILE)
+        path = list_path()
         source = path
         content = ""
         if os.path.isfile(path):

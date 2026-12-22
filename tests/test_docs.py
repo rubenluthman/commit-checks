@@ -208,7 +208,7 @@ class AdrCiteTests(Base):
     adrs = AdrTests.adrs
     index = AdrTests.index
 
-    def cite(self, r, text, path="AGENTS.md"):
+    def cite(self, r, text, path="NOTES.md"):
         r.stage(path, text)
         return r
 
@@ -218,7 +218,7 @@ class AdrCiteTests(Base):
         self.assertPasses(r.run("pre-commit"))
 
     def test_a_citation_of_a_missing_record_fails(self):
-        for where in ("AGENTS.md", "rules/code.md", "src/main.swift", "docs/adr/%s" % fname(1)):
+        for where in ("NOTES.md", "rules/code.md", "src/main.swift", "docs/adr/%s" % fname(1)):
             with self.subTest(where=where):
                 r = self.adrs(2)
                 text = "// per ADR-0012\n" if where == "src/main.swift" else "per ADR-0012.\n"
@@ -248,7 +248,7 @@ class AdrCiteTests(Base):
 
     def test_the_staged_text_counts_not_the_working_copy(self):
         r = self.cite(self.adrs(1), "per ADR-0012\n")
-        r.write("AGENTS.md", "clean\n")
+        r.write("NOTES.md", "clean\n")
         self.assertBlocks(r.run("verify"), "ADR-0012 has no decision record")
 
     def test_binary_files_are_skipped(self):
@@ -260,7 +260,7 @@ class AdrCiteTests(Base):
     def test_a_citation_of_another_repository_needs_an_allowance(self):
         r = self.cite(self.adrs(1), "the handbook's ADR-0019 applies\n")
         self.assertBlocks(r.run("verify"), "ADR-0019 has no decision record")
-        r.settings(allow=[{"rule": "adr-cites", "path": "AGENTS.md", "reason": "cites another repository's record"}])
+        r.settings(allow=[{"rule": "adr-cites", "path": "NOTES.md", "reason": "cites another repository's record"}])
         self.assertPasses(r.run("verify"))
 
 
@@ -342,6 +342,104 @@ class ReadmeShapeTests(Base):
         self.assertErrors(r.run("verify"), "readme_max_lines")
 
 
+HOOKS = "- `scripts/install-hooks.sh` once after cloning; it installs the pinned betterleaks and Vale."
+GATE = "- `./scripts/verify_commit.sh` is the full gate: run it before a push."
+GOOD_AGENTS = "# AGENTS.md\n\nWhat this is.\n\n## Commands\n\n%s\n%s\n\n## Rules\n\n- One rule.\n" % (HOOKS, GATE)
+
+
+class AgentsShapeTests(Base):
+    CHECK = "agents-shape"
+
+    def agents(self, text, allow=None):
+        r = self.repo(settings_extra={"allow": allow} if allow else None)
+        r.stage("AGENTS.md", text)
+        return r
+
+    def blocked_once(self, r, text, message):
+        r.stage("AGENTS.md", text)
+        proc = r.run("pre-commit")
+        self.assertBlocks(proc, "FAIL agents-shape: AGENTS.md:")
+        self.assertIn(message, proc.stderr)
+        self.assertIn("\n1 finding(s)", proc.stderr)
+
+    def entry(self, rule):
+        return {"rule": rule, "path": "AGENTS.md", "reason": "its own layout"}
+
+    def test_each_fault_fails_alone(self):
+        def swap(old, new):
+            self.assertIn(old, GOOD_AGENTS)
+            return GOOD_AGENTS.replace(old, new, 1)
+        cases = {
+            "title": (swap("# AGENTS.md", "# Agents"), "AGENTS.md:1 (the first line must be"),
+            "no-paragraph": (swap("What this is.\n\n", ""), "exactly one paragraph before the first section, saying what the repository is, not 0"),
+            "two-paragraphs": (swap("What this is.\n", "What this is.\n\nMore.\n"), "not 2"),
+            "order": (swap("## Commands", "## Rules\n\n- A.\n\n## Commands").replace("\n## Rules\n\n- One rule.\n", ""), "first two sections"),
+            "no-rules": (swap("\n## Rules\n\n- One rule.\n", ""), "first two sections"),
+            "hooks-line": (swap(HOOKS, "- Run the hooks script."), "AGENTS.md:7 (the first line under Commands"),
+            "gate-line": (swap(GATE, "- `make test` is the full gate."), "AGENTS.md:8 (the second line under Commands"),
+            "gate-not-full": (swap(GATE, "- `./scripts/verify_commit.sh` is the quick gate."), "second line under Commands"),
+            "no-second-line": (swap(GATE + "\n", ""), "second line under Commands"),
+            "length": (GOOD_AGENTS + "- x\n" * 49, "AGENTS.md:61 (AGENTS.md has 61 lines"),
+        }
+        r = self.repo()
+        for name, (text, message) in cases.items():
+            with self.subTest(name=name):
+                self.blocked_once(r, text, message)
+        self.assertBlocks(r.run("verify"), "FAIL agents-shape")  # the other mode runs the same function
+
+    def test_an_extra_section_is_named(self):
+        r = self.repo()
+        self.blocked_once(r, GOOD_AGENTS + "\n## Structure\n\nx\n", "allow the rule agents-section:Structure")
+        self.blocked_once(r, GOOD_AGENTS + "\n## Rules\n\nx\n", "allow the rule agents-section:Rules")
+
+    def test_good_forms_pass(self):
+        cases = {
+            "plain": GOOD_AGENTS,
+            "wrapper": GOOD_AGENTS.replace(GATE, "- `make verify` (`scripts/verify_commit.sh`) is the full gate."),
+            "sixty-lines": GOOD_AGENTS + "- x\n" * 48,
+            "crlf": GOOD_AGENTS.replace("\n", "\r\n"),
+            "fenced-heading": GOOD_AGENTS + "\n```\n## Not a section\n```\n",
+            "subsection": GOOD_AGENTS + "\n### Detail\n\nx\n",
+        }
+        r = self.repo()
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                r.stage("AGENTS.md", text)
+                self.assertPasses(r.run("pre-commit"))
+        self.assertPasses(r.run("verify"))
+
+    def test_no_agents_file_passes(self):
+        r = self.repo()
+        r.stage("docs/AGENTS.md", "anything\n")  # only the root file has the shape
+        self.assertPasses(r.run("verify"))
+
+    def test_the_staged_file_is_what_counts(self):
+        r = self.agents("# Agents\n")
+        r.write("AGENTS.md", GOOD_AGENTS)
+        self.assertBlocks(r.run("verify"), "FAIL agents-shape")
+        r = self.agents(GOOD_AGENTS)
+        r.write("AGENTS.md", "# Agents\n")
+        self.assertPasses(r.run("verify"))
+
+    def test_an_allowed_extra_section_passes(self):
+        r = self.agents(GOOD_AGENTS + "\n## Font work\n\nx\n", [self.entry("agents-section:Font work")])
+        self.assertPasses(r.run("verify"))
+
+    def test_a_section_entry_silences_only_its_section(self):
+        text = GOOD_AGENTS.replace("# AGENTS.md", "# Agents") + "\n## Stack\n\nx\n\n## Targets\n\ny\n"
+        proc = self.agents(text, [self.entry("agents-section:Stack")]).run("verify")
+        self.assertBlocks(proc, "agents-section:Targets")
+        self.assertIn("first line must be", proc.stderr)
+        self.assertNotIn("agents-section:Stack", proc.stderr)
+        proc = self.agents(GOOD_AGENTS + "\n## Stack\n\nx\n", [self.entry("agents-section:Stak")]).run("verify")
+        self.assertBlocks(proc, "agents-section:Stack")
+
+    def test_the_check_entry_silences_every_fault(self):
+        text = "Notes\n\n## Stack\n\nx\n\n## Commands\n\n- y\n" + "z\n" * 70
+        self.assertBlocks(self.agents(text).run("verify"), "FAIL agents-shape")
+        self.assertPasses(self.agents(text, [self.entry("agents-shape")]).run("verify"))
+
+
 def decision_row(n):
     return "| [%03d](%03d-decision-%d.md) | Decision %d | Active |" % (n, n, n, n)
 
@@ -362,7 +460,7 @@ class DecisionLayoutTests(Base):
 
     def test_a_clean_repository_passes(self):
         r = self.decisions(3)
-        r.stage("AGENTS.md", "See D-002, [D-001](docs/decisions/001-decision-1.md), SSD-500, D-12 and ADR-0009.\n")
+        r.stage("NOTES.md", "See D-002, [D-001](docs/decisions/001-decision-1.md), SSD-500, D-12 and ADR-0009.\n")
         self.assertPasses(r.run("verify"))
         self.assertPasses(r.run("pre-commit"))
 

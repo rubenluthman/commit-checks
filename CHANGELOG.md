@@ -2,6 +2,8 @@
 
 ## [0.13.0] - Unreleased
 
+- New check `agents-shape`: the root `AGENTS.md` keeps one shape, and each extra section needs an `allow` entry, `agents-section:<name>`. A project with a layout of its own allows `agents-shape`. It is on by default, so add the entries before moving to this release. See [the shape](docs/checks.md#agentsmd-keeps-one-shape).
+- `pre-push` refuses a push from a public or going-public repository when the `COMMIT_CHECKS_PRIVATE_NAMES` secret its workflow reads is missing or older than the local private-names list. It asks `gh` once after each change to the list. See [the CI secret](docs/checks.md#the-ci-secret-is-checked-before-a-push).
 - The `vale` check runs the Vale 3.30.0 that `install-tools` installs, checked by SHA-256, and no `vale` on `PATH` is used, so a newer local one can no longer pass text that CI then flags. Run `scripts/commit-checks install-tools` once on each machine after moving to this release. The workflow template installs it the same way. See [The house style](docs/house-style.md#local-runs-without-vale).
 - The error for a missing betterleaks or Vale names a command that runs in that repository, and this repository's `scripts/install-hooks.sh` installs both.
 - `docs/settings.md` and `docs/house-style.md` say how a project leaves the house style.

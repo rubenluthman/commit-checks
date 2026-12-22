@@ -43,6 +43,33 @@ The `readme-shape` check reads the staged root `README.md`. A repository without
 
 A reader decides from the first screen whether a project fits, so length and noise are what the check guards; the license goes last so it is in the same place in every project. Each message names the line and the fix.
 
+## AGENTS.md keeps one shape
+
+The `agents-shape` check reads the staged root `AGENTS.md` on commit, in `verify` and in CI. A repository without one is not checked. It fails when:
+
+- the first line is not `# AGENTS.md`;
+- there is not exactly one paragraph before the first section, saying what the repository is;
+- the first two `##` sections are not `## Commands` and then `## Rules`;
+- the first line under Commands does not open with ``- `scripts/install-hooks.sh` once after cloning; it installs the pinned ``, whatever follows;
+- the second line under Commands does not name `scripts/verify_commit.sh` as the full gate: ``- `./scripts/verify_commit.sh` is the full gate``, or a wrapper around it such as ``- `make verify` (`scripts/verify_commit.sh`) is the full gate``;
+- the file has more than 60 lines.
+
+Any other `##` section is a finding of its own with the rule `agents-section:<name>`. A repository that has a job of its own allows that section by name, with a reason; see [Allowing a finding](settings.md#allowing-a-finding). Headings inside code fences do not count. One shape makes a copied or stray section fail a commit instead of drifting until a review finds it.
+
+## The CI secret is checked before a push
+
+A public repository fails every CI run of the `private-names` check without its `COMMIT_CHECKS_PRIVATE_NAMES` secret, and an old secret misses newly listed names, or still refuses a name that has left the list. So `pre-push` checks the secret before it scans, when all of these hold:
+
+- the repository is `public` or `going-public`;
+- a tracked file in `.github/workflows/` holds `secrets.COMMIT_CHECKS_PRIVATE_NAMES`;
+- `origin` is on github.com.
+
+It asks `gh secret list` and refuses the push when the secret is missing, or was last set before the local list file last changed. The refusal gives the `gh secret set` command. When `gh` is missing, signed out or offline, or its answer cannot be read, the push stops with an error.
+
+A pass records the repository's name and the list's SHA-256 under the git directory, and the same pair needs no call. So one call follows each change to the list, and a secret deleted on GitHub after a pass is noticed only after the next change, or by CI.
+
+It reads repository secrets only, so a secret held by an organization or an environment reads as missing. It does not see a workflow that gets the secret through `secrets: inherit` or `secrets['…']`, or an `origin` written with an SSH host alias.
+
 ## What it does not protect against
 
 `git commit --no-verify` skips hooks. Public repositories run the same checks in CI as a backstop.

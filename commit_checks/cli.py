@@ -13,7 +13,8 @@ USAGE = """usage: commit-checks MODE
   pre-commit            scan what is staged (the pre-commit hook)
   commit-msg FILE       scan a commit message (the commit-msg hook)
   pre-push              scan every pushed commit that no remote has yet (the pre-push hook; reads refs on stdin);
-                        with a `test` setting, also require the pushed tree to have passed it (see `passed record`)
+                        with a `test` setting, also require the pushed tree to have passed it (see `passed record`);
+                        in a public repository whose workflow reads the private-names secret, require that secret
   verify                scan an exact copy of the staged snapshot, and check the repository set-up
   ci                    verify, for CI; scans COMMIT_CHECKS_RANGE too when set
   scan-archive FILE...  scan a release archive (tar, tgz or zip) before it is published
@@ -157,7 +158,11 @@ def _run(argv: List[str]) -> int:
         findings = checks.run_mode(mode, checks.Context(root, conf, "message", message=text))
     elif mode == "pre-push":
         stdin_text = sys.stdin.read()
-        findings += release.check_pushed_tags(checks.Context(root, conf, "range"), _pushed_refs(stdin_text))
+        refs = _pushed_refs(stdin_text)
+        ctx = checks.Context(root, conf, "range")
+        if refs:  # a push that only deletes starts no CI run
+            findings += checks.CHECKS["ci-secret"](ctx)
+        findings += release.check_pushed_tags(ctx, refs)
         ranges = _ref_ranges(root, stdin_text)
         for revspec in ranges:
             ctx = checks.Context(root, conf, "range", revspec=revspec, message=_log_messages(root, revspec))

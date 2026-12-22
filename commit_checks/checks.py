@@ -11,7 +11,7 @@ import re
 import subprocess
 from typing import Callable, Dict, List, Optional
 
-from . import archive, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, testgate, vale
+from . import archive, cisecret, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, testgate, vale
 from .errors import CheckError, Finding
 from .settings import Settings
 
@@ -282,6 +282,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "adr-format": lambda ctx: docs.check_adr_format(ctx),
     "adr-cites": lambda ctx: docs.check_adr_cites(ctx),
     "readme-shape": lambda ctx: docs.check_readme_shape(ctx),
+    "agents-shape": lambda ctx: docs.check_agents_shape(ctx),
     "versions": lambda ctx: release.check_versions(ctx),
     "release-tags": lambda ctx: release.check_release_tags(ctx),
     "conventional-commits": lambda ctx: release.check_conventional_commits(ctx),
@@ -294,6 +295,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "dashes-plain": lambda ctx: repochecks.check_dashes_plain(ctx),
     "verify-script": lambda ctx: repochecks.check_verify_script(ctx),
     "test-gate": lambda ctx: testgate.check(ctx),
+    "ci-secret": lambda ctx: cisecret.check(ctx),
     "npm-installed": lambda ctx: npmchecks.check_npm_installed(ctx),
     "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings)],
     "history": lambda ctx: history.scan_history(ctx),
@@ -303,15 +305,15 @@ TEXT = ["secrets", "home-paths", "emails", "private-names"]
 MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],
-    "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "readme-shape", "versions",
+    "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "readme-shape", "agents-shape", "versions",
                   "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain", "verify-script", "npm-installed"],
     "commit-msg": TEXT + ["conventional-commits"],
     "pre-push": TEXT + ["author-emails", "conventional-commits"],
     "verify": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "hooks-installed", "loader-current", "links",
-                      "adr-format", "adr-cites", "readme-shape", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
+                      "adr-format", "adr-cites", "readme-shape", "agents-shape", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                       "binary-media", "dashes-plain", "verify-script", "npm-installed"],
     "ci": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "loader-current", "visibility", "links",
-                  "adr-format", "adr-cites", "readme-shape", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
+                  "adr-format", "adr-cites", "readme-shape", "agents-shape", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                   "dashes-plain", "verify-script", "npm-installed"],
 }
 

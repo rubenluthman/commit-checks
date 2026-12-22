@@ -22,6 +22,18 @@ A named Python that starts and then fails, for example one that crashes or exits
 
 Add an entry to `allow` with a rule (a betterleaks rule ID, or a check name such as `secrets`, `emails` or `secret-files`), a path pattern and a written reason. All three are required. Inline `betterleaks:allow` and `gitleaks:allow` comments and `.betterleaksignore` and `.gitleaksignore` files are ignored on purpose.
 
+For an extra section in `AGENTS.md`, the rule is `agents-section:` and the section's name:
+
+```json
+{"rule": "agents-section:Font work", "path": "AGENTS.md", "reason": "only this repository builds fonts"}
+```
+
+A project with a layout of its own leaves [the `AGENTS.md` check](checks.md#agentsmd-keeps-one-shape) with one entry, which also covers every section:
+
+```json
+{"rule": "agents-shape", "path": "AGENTS.md", "reason": "keeps its own layout"}
+```
+
 The tools folder is `COMMIT_CHECKS_TOOLS_DIR`, else `~/.cache/commit-checks/tools`.
 
 ## Other settings

@@ -4,7 +4,7 @@ Shared commit checks, loaded by other repositories at a pinned release. Python s
 
 ## Commands
 
-- `scripts/install-hooks.sh` once after cloning; it installs the pinned betterleaks.
+- `scripts/install-hooks.sh` once after cloning; it installs the pinned betterleaks and Vale.
 - `./scripts/verify_commit.sh` is the full gate: `tests/run.py` runs every test in a process of its own, as many at once as there are cores (8 at most), then `tests/canary.py` runs. A run needs every core and about half a GB of memory: run one such job at a time.
 
 ## Rules

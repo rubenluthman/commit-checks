@@ -22,6 +22,14 @@ def read_index(root: str, path: str) -> str:
     return gitutil.run(["show", ":" + path], root).stdout.decode("utf-8", "replace")
 
 
+def _index_lines(root: str, path: str) -> List[str]:
+    """The lines of one staged file, without the empty one after the last newline."""
+    lines = read_index(root, path).replace("\r\n", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def strip_code(text: str) -> str:
     out, fence = [], None
     for line in text.split("\n"):
@@ -321,9 +329,7 @@ def check_readme_shape(ctx) -> List[Finding]:
     paths = gitutil.index_paths(ctx.root)
     if README not in paths:
         return []
-    lines = read_index(ctx.root, README).replace("\r\n", "\n").split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
+    lines = _index_lines(ctx.root, README)
     body = _outside_code(lines)
     out: List[Finding] = []
 
@@ -350,4 +356,56 @@ def check_readme_shape(ctx) -> List[Finding]:
             add(len(lines), "the repository has a LICENSE file, so the README must end with a \"## License\" section")
         elif not LICENSE_HEADING.search(headings[-1][1]):
             add(headings[-1][0], "the last \"##\" section must be the license, so a reader finds it in the same place in every project; move this section above it")
+    return [f for f in out if not ctx.allowed(f)]
+
+
+# ---------------------------------------------------------------- AGENTS.md shape
+
+AGENTS = "AGENTS.md"
+AGENTS_TITLE = "# AGENTS.md"
+AGENTS_SECTIONS = ["Commands", "Rules"]
+AGENTS_MAX_LINES = 60
+HOOKS_LINE = re.compile(r"^- `scripts/install-hooks\.sh` once after cloning; it installs the pinned ")
+GATE_LINE = re.compile(r"^- (?:`[^`]+` \()?`(?:\./)?scripts/verify_commit\.sh`\)? is the full gate\b")
+
+
+def check_agents_shape(ctx) -> List[Finding]:
+    """The root AGENTS.md keeps one shape: title, one paragraph, Commands with two set lines, Rules, short."""
+    if AGENTS not in gitutil.index_paths(ctx.root):
+        return []
+    lines = _index_lines(ctx.root, AGENTS)
+    headings = [(n, t[3:].strip()) for n, t in _outside_code(lines) if t.startswith("## ")]
+    out: List[Finding] = []
+
+    def add(line: int, message: str, rule: str = "agents-shape") -> None:
+        out.append(Finding("agents-shape", AGENTS, line, message, rule))
+
+    if not lines or lines[0] != AGENTS_TITLE:
+        add(1, "the first line must be \"# AGENTS.md\"")
+    ends = [n - 1 for n, _ in headings] + [len(lines)]  # the last line before each heading, and of the file
+    before = lines[1:ends[0]]
+    paragraphs = sum(1 for i, t in enumerate(before) if t.strip() and (i == 0 or not before[i - 1].strip()))
+    if paragraphs != 1:
+        add(2, "there must be exactly one paragraph before the first section, saying what the repository is, not %d" % paragraphs)
+    names = [name for _, name in headings]
+    if names[:2] != AGENTS_SECTIONS:
+        add(headings[0][0] if headings else len(lines), "the first two sections must be \"## Commands\" and \"## Rules\", in that order")
+    if "Commands" in names:
+        at = names.index("Commands")
+        start = headings[at][0]
+        body = [(n, lines[n - 1]) for n in range(start + 1, ends[at + 1] + 1) if lines[n - 1].strip()]
+        first = body[0] if body else (start, "")
+        second = body[1] if len(body) > 1 else (first[0], "")
+        if not HOOKS_LINE.match(first[1]):
+            add(first[0], "the first line under Commands must open with \"- `scripts/install-hooks.sh` once after cloning; it installs the pinned \"")
+        if not GATE_LINE.match(second[1]):
+            add(second[0], "the second line under Commands must name `scripts/verify_commit.sh` as the full gate: \"- `./scripts/verify_commit.sh` is the full gate\" (or \"- `make verify` (`scripts/verify_commit.sh`) is the full gate\")")
+    if len(lines) > AGENTS_MAX_LINES:
+        add(AGENTS_MAX_LINES + 1, "AGENTS.md has %d lines, over the limit of %d: move detail into docs/" % (len(lines), AGENTS_MAX_LINES))
+    expected = set(AGENTS_SECTIONS)
+    for number, name in headings:
+        if name in expected:
+            expected.remove(name)  # a second Commands or Rules is extra too
+            continue
+        add(number, "extra section \"%s\": fold it into Commands or Rules, or, if it is for a job only this repository has, allow the rule agents-section:%s with a reason" % (name, name), "agents-section:" + name)
     return [f for f in out if not ctx.allowed(f)]

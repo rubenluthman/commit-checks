@@ -9,6 +9,18 @@ from test_rollout import PACKAGE, RollOutBase, git, read, write
 
 COUNT_OK = "echo run >> %s"
 COUNT_FAIL = "echo run >> %s; exit 1"
+# In the shape agents-shape asks for, since these tests run the real checks.
+AGENTS = """# AGENTS.md
+
+A consumer.
+%s
+## Commands
+
+- `scripts/install-hooks.sh` once after cloning; it installs the pinned betterleaks.
+- `./scripts/verify_commit.sh` is the full gate.
+
+## Rules
+"""
 
 
 class GateFlowBase(RollOutBase):
@@ -38,7 +50,7 @@ class GateFlowBase(RollOutBase):
         """A consumer at v1.0.0 with the real loader and pre-push hook; `test` is a command template taking the
         counter file's path. Returns (root, counter path)."""
         counter = os.path.join(self.tmp, name + ".count")
-        root = self.make_consumer(name, agents="# Agents\n" + ("Collaborative: use branches and pull requests.\n" if collaborative else ""),
+        root = self.make_consumer(name, agents=AGENTS % ("Collaborative: use branches and pull requests.\n" if collaborative else ""),
                                   loader=read(os.path.join(PACKAGE, "templates/loader.py")))
         os.chmod(os.path.join(root, "scripts/commit-checks"), 0o755)
         data = json.loads(read(os.path.join(root, ".commit-checks.json")))
