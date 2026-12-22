@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.12.1] - Unreleased
+## [0.12.1] - 2026-12-22
 
 - New setting `own_name`: a repository that is on the private-names list, such as a private project written as going public, passes on its own name, and any other listed name still fails. A public repository with it is an error. See [Private names](docs/settings.md#private-names).
 
