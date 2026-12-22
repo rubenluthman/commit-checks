@@ -9,7 +9,7 @@ from .errors import CheckError, Finding
 
 def scan_history(ctx) -> List[Finding]:
     """Every commit's changes, message, author and committer address, and every tag message. Always strict."""
-    pn = names.load(required=True)
+    pn = names.for_repository(ctx.settings)
     out: List[Finding] = []
     out += engine.scan_range(ctx.root, "--all", pn)
     log = gitutil.run(["log", "--all", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B%n----"], ctx.root).stdout.decode("utf-8", "surrogateescape")

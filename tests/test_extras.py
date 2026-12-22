@@ -248,6 +248,16 @@ class ArchiveTests(Base):
         a = self.archive("tgz", {"../escape.txt": b"x\n"})
         self.assertErrors(r.run("scan-archive", a), "unsafe path")
 
+    def test_the_own_name_passes_and_another_listed_name_fails_in_an_archive(self):
+        own = "Zebra" + "foo"
+        r = self.repo(visibility="going-public", settings_extra={"own_name": own})
+        a = self.archive("tgz", {"package/a.md": ("the %s project\n" % own).encode()})
+        self.assertPasses(r.run("scan-archive", a, use_names=True))
+        b = self.archive("tgz", {"package/a.md": ("%s and quux" % own + "bar\n").encode()})
+        self.assertBlocks(r.run("scan-archive", b, use_names=True), "FAIL private-names")
+        bad = self.repo(visibility="going-public", settings_extra={"own_name": "Zebra" + "fo"})
+        self.assertErrors(bad.run("scan-archive", a, use_names=True), "own_name matches no line")
+
     def test_a_non_archive_and_a_missing_file_are_errors(self):
         r = self.repo()
         r.write("plain.txt", "x\n")
@@ -305,6 +315,17 @@ class HistoryTests(Base):
         r.commit("feat: side")
         r.git("checkout", "-q", "main")
         self.assertBlocks(r.run("history", use_names=True), "FAIL secrets")
+
+    def test_the_own_name_passes_and_another_listed_name_fails_in_history(self):
+        own = "Zebra" + "foo"
+        r = self.repo(visibility="going-public", settings_extra={"own_name": own}, commit_first=True)
+        r.stage("a.txt", "the %s project\n" % own)
+        r.commit("feat: start %s" % own)
+        r.git("tag", "-a", "v0.1.0", "-m", "release of %s" % own)
+        self.assertPasses(r.run("history", use_names=True))
+        r.stage("b.txt", "fine\n")
+        r.commit("feat: also quux" + "bar")
+        self.assertBlocks(r.run("history", use_names=True), "FAIL private-names")
 
     def test_a_missing_names_list_is_an_error_even_for_a_private_repository(self):
         r = self.repo(visibility="private", commit_first=True)

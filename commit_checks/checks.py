@@ -45,7 +45,7 @@ class Context:
         """The private-names rule applies only to public and going-public repositories."""
         if not self.settings.strict:
             return []
-        return names.load(required=True)
+        return names.for_repository(self.settings)
 
     def text_findings(self) -> List[Finding]:
         """Run the text scan once; the four text checks each take their share."""

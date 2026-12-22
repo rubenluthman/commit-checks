@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import List
 
 from .errors import CheckError
@@ -44,3 +45,26 @@ def load(required: bool) -> List[str]:
         if "'''" in name or "\0" in name:
             raise CheckError("a private-names line holds characters the scanner cannot take")
     return names
+
+
+def for_repository(settings) -> List[str]:
+    """The list for one repository: without the lines that match its whole own name (settings `own_name`).
+
+    The only caller of `load`. A line is skipped whole, so one line must name one project. A line that
+    Python cannot read, or an own name that no line matches, is an error; no message quotes a line.
+    """
+    names = load(required=True)
+    own = settings.data.get("own_name")
+    if own is None:
+        return names
+    rest = []
+    for number, line in enumerate(names, 1):
+        try:
+            pattern = re.compile(line, re.IGNORECASE)
+        except re.error:
+            raise CheckError("private-names list entry %d is not a valid regular expression" % number)
+        if not pattern.fullmatch(own):
+            rest.append(line)
+    if len(rest) == len(names):
+        raise CheckError("settings: own_name matches no line of the private-names list")
+    return rest

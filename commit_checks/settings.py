@@ -9,7 +9,7 @@ from .errors import CheckError
 
 SETTINGS_FILE = ".commit-checks.json"
 VISIBILITIES = ("private", "public", "going-public")
-KNOWN_KEYS = {"version", "commit", "source", "visibility", "email_allow", "allow", "self", "release", "links_exclude", "adr_exempt", "vale", "conventional_commits", "subject_max", "annotated_tags_from", "settings_keys", "docs_only", "binary_allow", "readme_max_lines", "test"}
+KNOWN_KEYS = {"version", "commit", "source", "visibility", "email_allow", "allow", "self", "release", "links_exclude", "adr_exempt", "vale", "conventional_commits", "subject_max", "annotated_tags_from", "settings_keys", "docs_only", "binary_allow", "readme_max_lines", "test", "own_name"}
 
 
 class Settings:
@@ -60,6 +60,11 @@ def load(root: str) -> Settings:
             raise CheckError("settings: readme_max_lines must be a whole number of at least 1")
     if "test" in data and (not isinstance(data["test"], str) or not data["test"].strip()):
         raise CheckError("settings: test must be a non-empty command string")
+    if "own_name" in data:
+        if not isinstance(data["own_name"], str) or not data["own_name"].strip():
+            raise CheckError("settings: own_name must be a non-empty string")
+        if data["visibility"] == "public":
+            raise CheckError("settings: own_name is for a repository that is not public yet; remove it when the repository opens")
     if "docs_only" in data:
         _validate_docs_only(data["docs_only"])
     return Settings(data)

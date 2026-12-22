@@ -58,7 +58,7 @@ def scan_archive(archive: str, settings: Settings) -> List[Finding]:
         raise CheckError("archive not found: " + archive)
     with tempfile.TemporaryDirectory(prefix="commit-checks-archive-") as tmp:
         members = extract(archive, tmp)
-        pn = names.load(required=settings.strict) if settings.strict else []
+        pn = names.for_repository(settings) if settings.strict else []
         found = engine.scan_dir(tmp, pn)
     out = list(found)
     for member in members:

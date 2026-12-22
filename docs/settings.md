@@ -35,6 +35,7 @@ The tools folder is `COMMIT_CHECKS_TOOLS_DIR`, else `~/.cache/commit-checks/tool
 - `vale`: `{"globs": ["*.md"], "exclude": []}` picks the files Vale checks. A repository without a `.vale.ini` gets [the house style](house-style.md). The check needs Vale 3.30.0 or later. A repository with a `CONTRIBUTING.md` gets a notice instead of a failure when Vale is missing or older locally; CI always fails.
 - `annotated_tags_from`: a version such as `0.1.10`; release tags below it may stay lightweight. `pre-push` applies the same rule to release tags being pushed, so a lightweight one is stopped before it reaches the remote.
 - `test`: the repository's full gate command, as a shell command line run from the repository root (for example `./scripts/verify_commit.sh`). With it, `pre-push` refuses a push whose tree has not passed it; see [The test gate](commands.md#the-test-gate). Without it nothing changes.
+- `own_name`: the repository's own name; list lines that match all of it are skipped, so a project that is not public yet passes on its own name. See [Private names](#private-names).
 - `conventional_commits`: `false` turns the subject check off. `subject_max`: a number limits the subject length.
 
 ## Settings keys and log privacy
@@ -66,3 +67,18 @@ It fails when a key in code is in no list, when a `live` key is no longer in cod
 ## Private names
 
 One regular expression per line, case-insensitive, `#` for comments. The list lives outside every repository: `~/.config/commit-checks/private-names` on a developer machine, or the `COMMIT_CHECKS_PRIVATE_NAMES` secret in CI. A public or going-public repository fails when the list is missing or empty.
+
+### A repository's own name
+
+A private project written as going public is on the list, and would fail on its own name in nearly every file. Set `own_name` in `.commit-checks.json` to the project's name, one non-empty string:
+
+```json
+{ "visibility": "going-public", "own_name": "Example Project" }
+```
+
+Every list line that matches the whole name (the same case-insensitive match, from the first character to the last) is skipped, on every scan: staged changes, files, commit messages, pushed commits, `ci`, `history`, a worktree and `scan-archive`. A line that matches only part of the name stays, so another project's name still fails.
+
+- A line is skipped whole, so keep one project on each list line. A line that covers two projects would let both through.
+- A name that matches no line is an error, and so is a line Python cannot read as a pattern. The message never quotes a line.
+- A private repository may set it; the list applies there only to `history`. A public repository with `own_name` is an error.
+- When the repository opens: take the name off the list, remove `own_name`, and set `"visibility": "public"`. The full check then runs over everything before anyone can read it.

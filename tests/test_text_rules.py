@@ -138,6 +138,98 @@ class PrivateNameTests(Base):
         self.assertErrors(r.run("verify", env={"COMMIT_CHECKS_PRIVATE_NAMES": "(unclosed\n"}))
 
 
+class OwnNameTests(Base):
+    """`own_name` skips the list lines that match the whole name, on every scan path, and nothing else."""
+    CHECK = "private-names"
+    OWN = "Zebra" + "foo"
+    OTHER = "quux" + "bar"
+
+    def going_public(self, own=None, **kw):
+        return self.repo(visibility="going-public", settings_extra={"own_name": own or self.OWN}, commit_first=True, **kw)
+
+    def each_path(self, r, text):
+        """Run every path that reads the list; returns name -> process. Leaves one commit with `text` in file and message."""
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.stage("README.md", "# %s\n\n%s\n" % (self.OWN, text))
+        r.write("MSG", "feat: start %s\n" % text)
+        out = {"staged": r.run("pre-commit", use_names=True), "files": r.run("verify", use_names=True),
+               "message": r.run("commit-msg", r.path("MSG"), use_names=True)}
+        new = r.commit("feat: start " + text)
+        out["pushed"] = r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (new, base))
+        out["ci"] = r.run("ci", use_names=True)
+        out["history"] = r.run("history", use_names=True)
+        wt = r.root + "-wt"
+        r.git("worktree", "add", "-q", "-b", "side", wt)
+        self.addCleanup(shutil.rmtree, wt, True)
+        out["worktree"] = r.run("verify", use_names=True, cwd=wt)
+        return out
+
+    def test_the_own_name_passes_on_every_path(self):
+        for path, proc in self.each_path(self.going_public(), self.OWN).items():
+            with self.subTest(path=path):
+                self.assertPasses(proc)
+
+    def test_another_listed_name_still_fails_on_every_path(self):
+        for path, proc in self.each_path(self.going_public(), "%s and %s" % (self.OWN, self.OTHER)).items():
+            with self.subTest(path=path):
+                self.assertBlocks(proc, "private-names")
+                self.assertNotIn(self.OTHER, (proc.stdout + proc.stderr).lower())
+
+    def test_a_line_that_matches_only_part_of_the_own_name_still_fails(self):
+        r = self.going_public(own=self.OWN + " " + self.OTHER)  # the list has no line for this whole name
+        proc = r.run("verify", use_names=True)
+        self.assertErrors(proc, "matches no line")
+        r2 = self.repo(visibility="going-public", commit_first=True, settings_extra={"own_name": self.OWN})
+        with open(r2.names_file, "a") as fh:
+            fh.write("foo\n")  # a line for another project that matches the end of the own name
+        r2.stage("a.md", "the foo project\n")
+        self.assertBlocks(r2.run("verify", use_names=True), "private-names")
+
+    def test_the_name_is_matched_ignoring_case(self):
+        r = self.going_public(own=self.OWN.upper())
+        r.stage("a.md", "%s\n" % self.OWN.lower())
+        self.assertPasses(r.run("verify", use_names=True))
+
+    def test_a_private_repository_with_own_name_passes_and_history_still_applies(self):
+        r = self.repo(visibility="private", settings_extra={"own_name": self.OWN}, commit_first=True)
+        r.stage("a.md", "%s and %s\n" % (self.OWN, self.OTHER))
+        self.assertPasses(r.run("verify", use_names=True))
+        r.commit("feat: add %s" % self.OWN)
+        self.assertBlocks(r.run("history", use_names=True), "FAIL private-names")
+
+    def test_a_public_repository_with_own_name_is_an_error(self):
+        r = self.repo(visibility="public", settings_extra={"own_name": self.OWN})
+        for mode in ("verify", "pre-commit", "history"):
+            with self.subTest(mode=mode):
+                self.assertErrors(r.run(mode, use_names=True), "own_name is for a repository that is not public yet")
+
+    def test_a_name_that_matches_no_line_is_an_error_on_every_path(self):
+        r = self.going_public(own="Zebra" + "fo")
+        r.stage("a.md", "fine\n")
+        r.write("MSG", "feat: x\n")
+        for args in (("pre-commit",), ("verify",), ("commit-msg", r.path("MSG")), ("ci",), ("history",)):
+            with self.subTest(mode=args[0]):
+                self.assertErrors(r.run(*args, use_names=True), "own_name matches no line")
+
+    def test_a_bad_value_is_an_error(self):
+        for value in ("", "   ", 5, ["x"], None, True):
+            with self.subTest(value=value):
+                r = self.repo(visibility="going-public", settings_extra={"own_name": value})
+                self.assertErrors(r.run("verify", use_names=True), "own_name must be a non-empty string")
+
+    def test_an_unreadable_line_is_an_error_that_does_not_quote_it(self):
+        r = self.going_public()
+        with open(r.names_file, "a") as fh:
+            fh.write("sec" + "ret(unclosed\n")
+        proc = r.run("verify", use_names=True)
+        self.assertErrors(proc, "not a valid regular expression")
+        self.assertNotIn("sec" + "ret", proc.stderr)
+
+    def test_a_missing_list_is_an_error(self):
+        r = self.going_public()
+        self.assertErrors(r.run("verify"), "private-names list is missing")
+
+
 class SecretFileTests(Base):
     CHECK = "secret-files"
 
