@@ -1,4 +1,6 @@
 #!/bin/sh
+# This hook keeps Git's variables, so a command below can read the staged files. Run no tests here: unlike in the
+# other two hooks, a scratch repository made here would work on this one.
 root=$(git rev-parse --show-toplevel) || exit 1
 "$root/scripts/commit-checks" commit-msg "$1" || exit 1
 # --- repository checks ---

@@ -23,15 +23,45 @@ def _subcommand(args: List[str]) -> str:
     return next((a for a in args if not a.startswith("-")), "")
 
 
-def run(args: List[str], cwd: str, input_bytes: Optional[bytes] = None, ok=(0,), timeout: int = GIT_TIMEOUT):
+def _spawn(args: List[str], cwd: str, env: dict, input_bytes: Optional[bytes] = None, timeout: int = GIT_TIMEOUT):
     try:
-        proc = subprocess.run(
-            ["git"] + args, cwd=cwd, input=input_bytes, capture_output=True, timeout=timeout, env=clean_env()
-        )
+        return subprocess.run(["git"] + args, cwd=cwd, input=input_bytes, capture_output=True, timeout=timeout, env=env)
     except FileNotFoundError:
         raise CheckError("git is not installed")
     except subprocess.TimeoutExpired:
         raise CheckError("git timed out: git " + _subcommand(args))
+
+
+def _saved_index(cwd: str, env: dict) -> Optional[str]:
+    """The index of the commit in progress, which the hooks save before they unset Git's variables for the
+    repository's own commands; None unless `cwd` is in the repository it was saved for. Git's own variable wins."""
+    index = env.get("COMMIT_CHECKS_INDEX")
+    if not index or "GIT_INDEX_FILE" in env:
+        return None
+    saved_for = env.get("COMMIT_CHECKS_INDEX_REPO")
+    if not saved_for:
+        raise CheckError("COMMIT_CHECKS_INDEX is set without COMMIT_CHECKS_INDEX_REPO")
+    if os.path.realpath(index) == os.path.join(os.path.realpath(saved_for), "index"):
+        return None  # a repository's usual index: git reads it anyway, and it need not exist yet
+    proc = _spawn(["rev-parse", "--absolute-git-dir"], cwd, env)
+    if proc.returncode == 128:  # not a repository, so not the saved one
+        return None
+    if proc.returncode != 0:
+        raise CheckError("git rev-parse failed (%d)" % proc.returncode)
+    git_dir = os.path.realpath(proc.stdout.decode("utf-8", "surrogateescape").rstrip("\n"))
+    if git_dir != os.path.realpath(saved_for):
+        return None
+    if not os.path.isfile(index):  # git would read a missing index as an empty one, and every staged check would pass
+        raise CheckError("the index saved in COMMIT_CHECKS_INDEX is gone: %s" % index)
+    return index
+
+
+def run(args: List[str], cwd: str, input_bytes: Optional[bytes] = None, ok=(0,), timeout: int = GIT_TIMEOUT):
+    env = clean_env()
+    index = _saved_index(cwd, env)
+    if index:
+        env["GIT_INDEX_FILE"] = index
+    proc = _spawn(args, cwd, env, input_bytes, timeout)
     if proc.returncode not in ok:
         err = proc.stderr.decode("utf-8", "replace").strip()[:300]
         raise CheckError("git %s failed (%d): %s" % (_subcommand(args), proc.returncode, err))

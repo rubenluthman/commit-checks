@@ -230,11 +230,25 @@ def _template_hook(hook: str) -> str:
         raise CheckError("cannot read the hook template %s: %s" % (hook, exc))
 
 
+def _is_marker(line: str) -> bool:
+    return line.rstrip() == HOOK_MARKER
+
+
+def marker_at(data: bytes) -> Optional[int]:
+    """The byte offset of a hook's marker line, or None when it has none."""
+    offset = 0
+    for line in data.splitlines(keepends=True):
+        if _is_marker(line.decode("utf-8", "replace")):
+            return offset
+        offset += len(line)
+    return None
+
+
 def _header(text: str) -> Optional[List[str]]:
     """The lines up to and including the marker line, or None when there is no marker."""
     lines = text.replace("\r\n", "\n").split("\n")
     for i, line in enumerate(lines):
-        if line.rstrip() == HOOK_MARKER:
+        if _is_marker(line):
             return [l.rstrip() for l in lines[:i + 1]]
     return None
 

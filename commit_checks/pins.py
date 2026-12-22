@@ -20,7 +20,7 @@ from typing import Dict, List, Optional
 
 from . import gitutil
 from .errors import CheckError
-from .repochecks import VERIFY_SCRIPT, wrap_verify_script
+from .repochecks import HOOK_MARKER, VERIFY_SCRIPT, marker_at, wrap_verify_script
 
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -28,6 +28,8 @@ LOADER_TEMPLATE = "templates/loader.py"
 LOADER_FILE = "scripts/commit-checks"
 WORKFLOW_TEMPLATES = "templates/workflows/"
 WORKFLOW_DIR = ".github/workflows/"
+HOOK_TEMPLATES = "templates/githooks/"
+HOOK_DIR = ".githooks/"
 TEMPLATE_PATHS = ["templates/githooks", "templates/install-hooks.sh", "templates/workflows"]
 
 
@@ -400,16 +402,56 @@ class CommitChecksPin(PinType):
             return "the old release has no such template to compare with"
         if absent:
             return CommitChecksPin.QUIET
+        why = CommitChecksPin._uneditable(root, dest)
+        if why:
+            return why
+        with open(path, "rb") as fh:
+            if fh.read() != old:
+                return "%s differs from the old template" % dest
+        files[dest] = new
+        return None
+
+    @staticmethod
+    def _uneditable(root: str, dest: str) -> Optional[str]:
+        """Why a file that exists at `dest` cannot be replaced, or None."""
+        path = os.path.join(root, dest)
         if os.path.islink(path):
             return "%s is a symlink" % dest
         if not os.path.isfile(path):
             return "%s is not a file" % dest
         if gitutil.run(["ls-files", "--error-unmatch", "--", dest], root, ok=(0, 1)).returncode != 0:
             return "%s is not tracked" % dest
+        return None
+
+    @staticmethod
+    def _hook_top(root: str, target: Target, old_commit: str, rel: str, dest: str, files: Dict[str, bytes]) -> Optional[str]:
+        """Plan into `files` the replacement of a hook's part above the marker, keeping every byte from the marker down.
+        None when it is planned, QUIET when the hook already has the new part, else why it is not."""
+        new = target.read_at(target.commit, rel)
+        old = target.read_at(old_commit, rel)
+        path = os.path.join(root, dest)
+        if new is None:
+            return "the new release no longer has it"
+        if old is None:
+            return "the old release has no such template to compare with"
+        new_at, old_at = marker_at(new), marker_at(old)
+        if new_at is None or old_at is None:
+            return "a release's template has no %r line" % HOOK_MARKER
+        if not os.path.lexists(path):
+            return "%s is missing" % dest
+        why = CommitChecksPin._uneditable(root, dest)
+        if why:
+            return why
         with open(path, "rb") as fh:
-            if fh.read() != old:
-                return "%s differs from the old template" % dest
-        files[dest] = new
+            have = fh.read()
+        at = marker_at(have)
+        if at is None:
+            return "%s has no %r line" % (dest, HOOK_MARKER)
+        if have[:at] == new[:new_at]:
+            return CommitChecksPin.QUIET
+        if have[:at] != old[:old_at]:
+            return "%s differs from the old template above the marker" % dest
+        files[dest] = new[:new_at] + have[at:]
         return None
 
     def inspect(self, root: str, target: Target, entry: Optional[dict] = None) -> Pin:
@@ -442,6 +484,14 @@ class CommitChecksPin(PinType):
         else:
             by_hand = []
             for rel in changed:
+                if rel.startswith(HOOK_TEMPLATES):
+                    dest = HOOK_DIR + rel[len(HOOK_TEMPLATES):]
+                    why = self._hook_top(root, target, old_commit, rel, dest, files)
+                    if why is None:
+                        notes.append("updated %s above the marker" % dest)
+                    elif why != self.QUIET:
+                        notes.append("%s changed since %s; not updated (%s); copy by hand" % (rel, old_tag, why))
+                    continue
                 if not rel.startswith(WORKFLOW_TEMPLATES):
                     by_hand.append(rel)
                     continue

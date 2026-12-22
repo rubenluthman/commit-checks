@@ -1,4 +1,8 @@
 #!/bin/sh
 root=$(git rev-parse --show-toplevel) || exit 1
 "$root/scripts/commit-checks" pre-push || exit 1
+# Your own commands below the marker run without Git's variables, so one that makes a scratch repository cannot
+# touch this one.
+vars=$(git rev-parse --local-env-vars) || exit 1
+unset $vars
 # --- repository checks ---

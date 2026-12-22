@@ -2,4 +2,13 @@
 # Shared commit checks first; this repository's own fast checks go below the marker.
 root=$(git rev-parse --show-toplevel) || exit 1
 "$root/scripts/commit-checks" pre-commit || exit 1
+# Your own commands below the marker run without Git's variables, so one that makes a scratch repository cannot
+# touch this one. commit-checks still reads the files being committed, through the index saved here.
+vars=$(git rev-parse --local-env-vars) || exit 1
+if [ -n "${GIT_INDEX_FILE:-}" ]; then
+  COMMIT_CHECKS_INDEX=$(git rev-parse --path-format=absolute --git-path index) || exit 1
+  COMMIT_CHECKS_INDEX_REPO=$(git rev-parse --absolute-git-dir) || exit 1
+  export COMMIT_CHECKS_INDEX COMMIT_CHECKS_INDEX_REPO
+fi
+unset $vars
 # --- repository checks ---
