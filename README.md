@@ -1,6 +1,6 @@
 # `commit-checks`
 
-One tested set of commit checks that every repository loads at a pinned release, instead of keeping its own copy of each check in `scripts/verify_commit.sh`.
+A personal set of commit checks: one tested set that all my repositories load at a pinned release, instead of each keeping its own copy.
 
 The point of the package is that a check never quietly passes. A missing tool, the wrong tool version, a crash, a timeout, unreadable output or a git error all make the check fail, with a plain message.
 
@@ -59,6 +59,12 @@ How each check scans is in [docs/checks.md](docs/checks.md).
    `visibility` is `private`, `public` or `going-public`. The last two also check author addresses and need the private-names list.
 2. Copy `templates/loader.py` to `scripts/commit-checks` (executable), the three files in `templates/githooks/` to `.githooks/`, and `templates/install-hooks.sh` to `scripts/install-hooks.sh`. Public repositories also copy `templates/workflows/commit-checks.yml` to `.github/workflows/`.
 3. Run `scripts/install-hooks.sh` (it also runs `scripts/commit-checks install-tools`), and call `scripts/commit-checks verify` from `scripts/verify_commit.sh`.
+
+## Using it yourself
+
+The safety checks suit any project: secrets, home paths, emails, secret files, merge markers and links. The house style, README shape, decision-record format and commit subjects are my own choices.
+
+To keep the safety checks alone, turn the others off in `.commit-checks.json`: `"vale": {"globs": []}` for the house style, `"conventional_commits": false` for commit subjects, and [`allow` entries](docs/settings.md) for `readme-shape` and `dashes-plain` (em dashes in scripts and config files). Decision records are only checked if you have them. To change the rules themselves, fork the repository; the license is MIT.
 
 ## Reference
 
