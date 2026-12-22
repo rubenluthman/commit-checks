@@ -17,6 +17,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import canary  # noqa: E402
 import run  # noqa: E402
 
 PASSING = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
@@ -254,11 +255,16 @@ class StopTests(RunnerCase):
     def test_run_stops_its_tests_on_sigint(self):
         self.check_stop("run.py", ["--jobs", "4"], signal.SIGINT, 4)
 
+    def check_canary_stop(self, signum):
+        count = min(canary.JOBS, run.default_jobs())  # the checks that run at once; a small machine runs fewer
+        names = ",".join("c%d" % n for n in range(count))
+        self.check_stop("canary.py", ["--checks", names], signum, count, checks=True)
+
     def test_canary_stops_its_tests_on_sigterm(self):
-        self.check_stop("canary.py", ["--checks", "c0,c1,c2,c3"], signal.SIGTERM, 4, checks=True)
+        self.check_canary_stop(signal.SIGTERM)
 
     def test_canary_stops_its_tests_on_sigint(self):
-        self.check_stop("canary.py", ["--checks", "c0,c1,c2,c3"], signal.SIGINT, 4, checks=True)
+        self.check_canary_stop(signal.SIGINT)
 
 
 if __name__ == "__main__":
