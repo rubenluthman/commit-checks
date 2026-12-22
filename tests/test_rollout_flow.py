@@ -91,7 +91,7 @@ class TestLatest(FlowBase):
         write(os.path.join(bare, "x.txt"), "x\n")
         git(bare, "add", "-A")
         git(bare, "commit", "-q", "-m", "one")
-        proc = self.roll(None, "--apply", pins={"ai-output-evals": "latest"}, env={"AI_OUTPUT_EVALS_PATH": bare})
+        proc = self.roll(None, "--apply", pins={"model-works": "latest"}, env={"MODEL_WORKS_PATH": bare})
         self.assertErrors(proc, "no release tag")
 
     def test_latest_missing_on_origin_is_an_error_and_edits_nothing(self):
@@ -153,7 +153,7 @@ class TestFullVerifyOnlyWhenNeeded(FlowBase):
 
     def test_a_move_of_another_pin_with_the_check_tools_starts_the_full_script(self):
         a = self.make_consumer("alpha", tag="v1.0.0", verify=VERIFY_OK, evals="v1.0.0")
-        proc = self.roll(None, "--apply", pins={"commit-checks": "v1.0.1", "ai-output-evals": "v1.1.0"})
+        proc = self.roll(None, "--apply", pins={"commit-checks": "v1.0.1", "model-works": "v1.1.0"})
         self.assertPasses(proc)
         self.assertEqual(self.verify_runs(a), ["run"])
 

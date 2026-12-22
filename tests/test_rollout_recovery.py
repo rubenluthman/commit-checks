@@ -331,12 +331,12 @@ class TestRecordFromADeadRun(RecoveryBase):
         self.assertEqual(self.settings(root)["version"], "v1.0.0")
 
     def test_a_record_in_a_repository_that_does_not_name_the_package_is_still_restored(self):
-        root = self.make_consumer("style", evals="v1.0.0", checks=False, packages=["ai-output-evals"])
+        root = self.make_consumer("style", evals="v1.0.0", checks=False, packages=["model-works"])
         head = self.head(root)
-        self.write_record(root, head, files=["scripts/eval.sh"], subjects=["build: pin ai-output-evals at v1.1.0"])
+        self.write_record(root, head, files=["scripts/eval.sh"], subjects=["build: pin model-works at v1.1.0"])
         write(os.path.join(root, "scripts/eval.sh"), "echo other\n")
         git(root, "add", "scripts/eval.sh")
-        proc = self.roll("v1.1.0", "--apply")  # moves commit-checks only; this repository names ai-output-evals
+        proc = self.roll("v1.1.0", "--apply")  # moves commit-checks only; this repository names model-works
         self.assertPasses(proc)
         self.assertIn("RESTORED       style", proc.stdout)
         self.assertEqual(git(root, "status", "--porcelain"), "")

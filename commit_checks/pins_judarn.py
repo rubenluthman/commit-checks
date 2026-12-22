@@ -79,10 +79,10 @@ class NpmPin(Pin):
                 if fh.read() != self.files["package.json"]:
                     raise CheckError("npm rewrote package.json; refusing the edit")
 
-    def install_command(self) -> Optional[List[str]]:
+    def install_commands(self) -> List[List[str]]:
         # From the lockfile just made, so the gate builds and tests the pinned release, not what node_modules held.
         # Scripts stay on: the consumer's own `npm ci` runs them, and its build may need them (native binaries).
-        return ["npm", "ci", "--no-audit", "--no-fund"] if self.LOCK in self.files else None
+        return [["npm", "ci", "--no-audit", "--no-fund"]] if self.LOCK in self.files else []
 
     def committed(self, root: str, revision: str) -> bool:
         pkg = gitutil.run(["show", "%s:package.json" % revision], root, ok=(0, 128))

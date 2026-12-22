@@ -198,11 +198,11 @@ class TestPinsMode(JudarnBase):
 
     def test_reads_the_other_package_types(self):
         self.make_consumer("alpha", evals="v1.0.1")
-        proc = self.pins("--package", "commit-checks", "--package", "ai-output-evals", "--json")
+        proc = self.pins("--package", "commit-checks", "--package", "model-works", "--json")
         pk = json.loads(proc.stdout)["consumers"][0]["packages"]
         self.assertEqual(pk["commit-checks"]["version"], "v1.0.0")
-        self.assertEqual(pk["ai-output-evals"]["version"], "v1.0.1")
-        self.assertEqual(pk["ai-output-evals"]["forms"][0]["kind"], "shell")
+        self.assertEqual(pk["model-works"]["version"], "v1.0.1")
+        self.assertEqual(pk["model-works"]["forms"][0]["kind"], "shell")
 
     def test_text_output_lists_versions_and_problems(self):
         self.app("swiftapp", {"Package.swift": swift_text("Package.swift", "exact"), "Package.resolved": resolved("0.9.0")})

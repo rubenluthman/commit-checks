@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -50,7 +51,7 @@ QUICK_TIMEOUT = 600  # seconds for `commit-checks verify` and for each command o
 COLLAB_LINE = "Collaborative: use branches and pull requests."
 PR_BRANCH = "ci/shared-pins"
 RECORD = "commit-checks-roll-out.json"  # in the repository's git folder while roll-out edits there
-RECORD_FORMAT = 1  # the node_modules fields are optional, so a record without them still reads
+RECORD_FORMAT = 1  # the node_modules and reinstall fields are optional, so a record without them still reads
 ASIDE = "commit-checks-node_modules"  # in the git folder while an install runs: the consumer's old node_modules
 MODULES_WARNING = "; WARNING: node_modules is in an unknown state; run npm ci"
 STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n))
@@ -398,16 +399,39 @@ def _restore_modules(root: str, aside: Optional[str], had: bool) -> Optional[str
     return None
 
 
-def _rollback(root: str, start: str, default: str, collab: bool, aside: Optional[str] = None, had: bool = True) -> Optional[str]:
-    """Undo everything the run did here. The repository was clean when the run began. Returns why node_modules could
-    not be put back, or None."""
+def _reinstall(name: str, root: str, package: str, rel: str, run: "Run") -> Optional[str]:
+    """Install again what the restored `rel` names. None when it worked, else why not and what to run."""
+    todo: List[List[str]] = []
+    try:
+        todo = PIN_TYPES[package].reinstall_commands(root, rel)
+        for argv in todo:
+            code, _output = _logged(name, root, argv, run)
+            if code != 0:
+                raise CheckError("`%s` failed (exit %d); log: %s" % (" ".join(argv), code, run.log_path(name)))
+    except (CheckError, OSError, subprocess.SubprocessError) as exc:
+        how = "; then ".join(shlex.join(argv) for argv in todo)
+        return ("cannot install the old %s again (%s); WARNING: the venv may hold the new release; %s"
+                % (package, exc, "run " + how if how else "reinstall the release %s names" % rel))
+    return None
+
+
+def _rollback(name: str, root: str, start: str, default: str, collab: bool, run: "Run", aside: Optional[str] = None,
+              had: bool = True, reinstall: Optional[List[List[str]]] = None) -> Optional[str]:
+    """Undo everything the run did here. The repository was clean when the run began. Returns why something installed
+    could not be put back, with what to do about it, or None. `reinstall` holds [package, file] pairs."""
     with _signals_ignored():
         _git(root, "reset", "-q", "--hard", start)
         if collab and current_branch(root) != default:
             _git(root, "checkout", "-q", default)
         if collab:
             _git(root, "branch", "-q", "-D", PR_BRANCH, ok=(0, 1))
-        return _restore_modules(root, aside, had)
+        stuck = _restore_modules(root, aside, had)
+        problems = [stuck + MODULES_WARNING] if stuck else []
+        for package, rel in reinstall or []:  # after the reset: the file names the old release again
+            why = _reinstall(name, root, package, rel, run)
+            if why:
+                problems.append(why)
+        return "; ".join(problems) or None
 
 
 def _aside_path(root: str) -> str:
@@ -555,11 +579,13 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
             return Result(name, "interrupted", "an earlier run (pid %d, started %s) stopped here and left its edits; "
                           "--apply undoes them first (back to %s)" % (pid, time.strftime("%H:%M", time.localtime(began)), short))
         aside, had = data.get("aside"), data.get("had_modules", True)
-        if not (aside is None or isinstance(aside, str)) or not isinstance(had, bool):
+        reinstall = data.get("reinstall", [])
+        if (not (aside is None or isinstance(aside, str)) or not isinstance(had, bool) or not isinstance(reinstall, list)
+                or not all(isinstance(r, list) and len(r) == 2 and r[0] in PIN_TYPES and isinstance(r[1], str) for r in reinstall)):
             return Result(name, "blocked", "the run record left here cannot be read; " + hand)
-        stuck = _rollback(root, data["start"], data["default"], data["collab"], aside, had)
+        stuck = _rollback(name, root, data["start"], data["default"], data["collab"], run, aside, had, reinstall)
         if stuck:
-            return Result(name, "blocked", "undid an earlier run's edits, but %s%s" % (stuck, MODULES_WARNING))
+            return Result(name, "blocked", "undid an earlier run's edits, but " + stuck)
         notes = []
         if data["collab"] and _git(root, "show-ref", "--verify", "-q", "refs/remotes/origin/" + PR_BRANCH, ok=(0, 1)).returncode == 0:
             notes.append("origin/%s exists; roll-out never deletes a remote branch" % PR_BRANCH)
@@ -751,15 +777,15 @@ def _logged(name: str, root: str, argv: List[str], run: Run) -> Tuple[int, str]:
 
 
 def _install(name: str, root: str, run: Run, updates: List[Planned], notes: List[str], aside: Optional[str] = None) -> Optional[Result]:
-    """Before any check, install what the edited pins say (an npm pin: `npm ci` from the new lockfile), so the gate runs
-    against the pinned release and not whatever the consumer had installed. The consumer's node_modules is set aside
-    first (`aside`), so a failed run can put it back. None when it all succeeds."""
+    """Before any check, install what the edited pins say (an npm pin: `npm ci` from the new lockfile; a pip pin: the new
+    release into the venv), so the gate runs against the pinned release and not whatever the consumer had installed. The
+    consumer's node_modules is set aside before npm runs (`aside`), so a failed run can put it back. None when it all
+    succeeds."""
     seen: List[List[str]] = []
-    for _t, _g, pin in updates:
-        argv = pin.install_command()
-        if argv is None or argv in seen:
+    for argv in [c for _t, _g, pin in updates for c in pin.install_commands()]:
+        if argv in seen:
             continue
-        if not seen and aside and os.path.lexists(os.path.join(root, "node_modules")):
+        if argv[0] == "npm" and aside and os.path.lexists(os.path.join(root, "node_modules")):
             try:
                 os.rename(os.path.join(root, "node_modules"), aside)
             except OSError as exc:
@@ -801,7 +827,10 @@ def _apply(entry: dict, root: str, updates: List[Planned], run: Run, default: st
     data = {"format": RECORD_FORMAT, "start": start, "default": default, "collab": collab, "files": paths,
             "subjects": [t.subject(g.tag) for t, g, _p in updates], "pid": os.getpid(), "started": time.time()}
     aside = None
-    if any(pin.install_command() is not None for _t, _g, pin in updates):
+    reinstall = [[t.name, pin.reinstall] for t, _g, pin in updates if pin.reinstall]
+    if reinstall:
+        data["reinstall"] = reinstall
+    if any(c[0] == "npm" for _t, _g, pin in updates for c in pin.install_commands()):
         aside = _aside_path(root)
         if os.path.lexists(aside):
             return Result(name, "checks fail", "%s is left from an earlier run; check node_modules by hand and delete it; nothing changed"
@@ -811,7 +840,7 @@ def _apply(entry: dict, root: str, updates: List[Planned], run: Run, default: st
     record = RunRecord.create(root, data)
     try:
         return _apply_recorded(entry, root, updates, run, default, collab, verb, notes, start, paths, record, aside,
-                               bool(data.get("had_modules", True)))
+                               bool(data.get("had_modules", True)), reinstall)
     finally:
         record.close()
 
@@ -838,7 +867,7 @@ def _verification_plan(entry: dict, updates: List[Planned], paths: List[str],
 
 def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, default: str, collab: bool, verb: str,
                     notes: List[str], start: str, paths: List[str], record: RunRecord, aside: Optional[str] = None,
-                    had: bool = True) -> Result:
+                    had: bool = True, reinstall: Optional[List[List[str]]] = None) -> Result:
     name = entry["name"]
     failure: Optional[Result] = None
     phase = "edit"
@@ -917,17 +946,19 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             if _git(root, "status", "--porcelain").stdout.strip():
                 notes = notes + ["the repository is not clean after the run; check it by hand"]
     except BaseException as exc:
-        stuck = _rollback(root, start, default, collab, aside, had)
+        stuck = _rollback(name, root, start, default, collab, run, aside, had, reinstall)
         if stuck:  # the record stays: the next run looks again
-            _stopped(exc, "edits undone, but " + stuck + MODULES_WARNING)
+            _stopped(exc, "edits undone, but " + stuck)
         else:
             record.remove()
             _stopped(exc, "verification stopped, edits undone" if phase == "verify" else "edits undone")
         raise
     if failure is not None:
-        stuck = _rollback(root, start, default, collab, aside, had)
+        stuck = _rollback(name, root, start, default, collab, run, aside, had, reinstall)
         if stuck:
-            failure.detail += "; " + stuck + MODULES_WARNING
+            failure.detail += "; " + stuck
+            if failure.status in OK:  # a restore that failed needs a look, whatever stopped the move
+                failure.status = "blocked"
         if _git(root, "status", "--porcelain").stdout.strip():
             failure.detail += "; WARNING: the repository is still not clean"  # the record stays: the next run looks again
         elif not stuck:

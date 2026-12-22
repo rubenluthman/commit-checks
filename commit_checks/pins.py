@@ -74,6 +74,7 @@ class Pin:
         self.notes: List[str] = notes or []
         self.detail = ""  # why a "blocked" pin cannot be applied
         self.body = ""  # text under the commit's subject
+        self.reinstall: Optional[str] = None  # the file to install from again after a restore (`PinType.reinstall_commands`)
 
     def write(self, root: str) -> None:
         for rel, data in sorted(self.files.items()):
@@ -83,10 +84,10 @@ class Pin:
         """The files this pin edits that are symlinks. A replace would turn a link into a plain file, so such a pin is blocked."""
         return [rel for rel in sorted(self.files) if os.path.islink(os.path.join(root, rel))]
 
-    def install_command(self) -> Optional[List[str]]:
-        """A command that makes the consumer's installed packages match the edited files, run in the consumer before
-        its gate. None when the pin has nothing installed (Swift and the other pins)."""
-        return None
+    def install_commands(self) -> List[List[str]]:
+        """Commands that make the consumer's installed packages match the edited files, run in the consumer before
+        its gate. Empty when the pin has nothing installed (Swift and the other pins)."""
+        return []
 
     def committed(self, root: str, revision: str) -> bool:
         """True when `revision` holds the new pin. Called after the commit; a False makes the consumer blocked."""
@@ -161,6 +162,10 @@ class PinType:
     def inspect(self, root: str, target: Target, entry: Optional[dict] = None) -> Pin:
         raise NotImplementedError
 
+    def reinstall_commands(self, root: str, rel: str) -> List[List[str]]:
+        """What installs the release the restored `rel` names, for a pin whose `reinstall` named it."""
+        raise CheckError("%s installs nothing from %s" % (self.name, rel))
+
 
 def _replace_file(path: str, data: bytes) -> None:
     """Put a new file with the same permissions in place of the old one, never writing into the old one."""
@@ -228,13 +233,46 @@ def latest_tag(repo: str) -> str:
     return max(versions)[1]
 
 
+class ListedPin(PinType):
+    """A package whose pin sits in a file the consumer's list entry names (`"files": {"<package>": <path>}`)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.env = name.upper().replace("-", "_") + "_PATH"
+
+    def subject(self, tag: str) -> str:
+        return "build: pin %s at %s" % (self.name, tag)
+
+    def clone(self) -> str:
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return _local_clone(self.env, self.name + ".path", here)
+
+    def resolve_target(self, tag: str) -> Target:
+        repo = self.clone()
+        return Target(self.name, tag, _verified_tag(repo, tag), repo)
+
+    def _file(self, entry: Optional[dict]) -> Optional[str]:
+        rel = ((entry or {}).get("files") or {}).get(self.name)
+        return rel if isinstance(rel, str) and rel else None
+
+    def detect(self, root: str, entry: Optional[dict] = None) -> bool:
+        """A list that names a file claims a pin there; `inspect` then says what is wrong with it."""
+        return self._file(entry) is not None
+
+
+def _local_tag(repo: str, tag: str) -> Optional[str]:
+    """The commit a tag points at in a clone, else None. Origin is not asked."""
+    proc = gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % tag], repo, ok=(0, 1))
+    commit = proc.stdout.decode().strip()
+    return commit if proc.returncode == 0 and SHA.match(commit) else None
+
+
 def _verified_tag(repo: str, tag: str) -> str:
     """The commit a release tag points at, once the clone and its origin agree on it. Any doubt raises CheckError."""
     if not TAG.match(tag):
         raise CheckError("a release tag must look like v1.2.3")
-    local = gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % tag], repo, ok=(0, 1))
-    commit = local.stdout.decode().strip()
-    if local.returncode != 0 or not SHA.match(commit):
+    commit = _local_tag(repo, tag)
+    if commit is None:
         raise CheckError("tag %s is not in the local package clone" % tag)
     origin = gitutil.run(["remote", "get-url", "origin"], repo, ok=(0, 2, 128))
     url = origin.stdout.decode("utf-8", "replace").strip()
@@ -463,7 +501,8 @@ PIN_TYPES: Dict[str, PinType] = {p.name: p for p in (CommitChecksPin(),)}
 
 
 from .pins_judarn import JUDARN_PIN_TYPES  # noqa: E402  (the modules import this one)
+from .pins_pip import PIP_PIN_TYPES  # noqa: E402
 from .pins_shell import SHELL_PIN_TYPES  # noqa: E402
 from .pins_swift import SWIFT_PIN_TYPES  # noqa: E402
 
-PIN_TYPES.update({p.name: p for p in JUDARN_PIN_TYPES + SWIFT_PIN_TYPES + SHELL_PIN_TYPES})
+PIN_TYPES.update({p.name: p for p in JUDARN_PIN_TYPES + SWIFT_PIN_TYPES + SHELL_PIN_TYPES + PIP_PIN_TYPES})

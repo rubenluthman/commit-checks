@@ -171,10 +171,10 @@ class RollOutBase(Base):
         if branch != "main":
             git(root, "checkout", "-q", "-b", branch)
         if packages is None:
-            packages = (["commit-checks"] if checks else []) + (["ai-output-evals"] if evals else [])
+            packages = (["commit-checks"] if checks else []) + (["model-works"] if evals else [])
         entry = {"name": name, "path": root, "packages": packages}
         if evals:
-            entry["files"] = {"ai-output-evals": EVALS_FILE}
+            entry["files"] = {"model-works": EVALS_FILE}
         self.consumers.append(entry)
         return root
 
@@ -188,7 +188,7 @@ class RollOutBase(Base):
         return path
 
     def roll_command(self, to, flags, list_path=None, env=None, pins=None):
-        e = env_for(extra=dict({"COMMIT_CHECKS_PATH": self.pkg, "AI_OUTPUT_EVALS_PATH": self.pkg}, **(env or {})))
+        e = env_for(extra=dict({"COMMIT_CHECKS_PATH": self.pkg, "MODEL_WORKS_PATH": self.pkg}, **(env or {})))
         pins = pins if pins is not None else {"commit-checks": to}
         args = []
         for name, tag in pins.items():
@@ -678,16 +678,16 @@ class TestPinFilesAreReplaced(RollOutBase):
         self.assertEqual(os.listdir(folder), ["tool.sh"])
 
     def test_a_symlinked_pin_file_blocks_the_pin_and_leaves_the_link_alone(self):
-        root = self.make_consumer("alpha", checks=False, packages=["ai-output-evals"])
+        root = self.make_consumer("alpha", checks=False, packages=["model-works"])
         write(os.path.join(root, "real.sh"), EVALS % ("v1.0.0", self.tag_commit("v1.0.0")))
         os.makedirs(os.path.join(root, "scripts"))
         os.symlink("../real.sh", os.path.join(root, EVALS_FILE))
         git(root, "add", "-A")
         git(root, "commit", "-q", "-m", "chore: link the pin file")
         git(root, "push", "-q", "origin", "main")
-        self.consumers[-1]["files"] = {"ai-output-evals": EVALS_FILE}
+        self.consumers[-1]["files"] = {"model-works": EVALS_FILE}
         head = self.head(root)
-        proc = self.roll(None, "--apply", pins={"ai-output-evals": "v1.1.0"})
+        proc = self.roll(None, "--apply", pins={"model-works": "v1.1.0"})
         self.assertBlocks(proc)
         self.assertIn("%s is a symlink; not edited" % EVALS_FILE, proc.stdout)
         self.assertEqual(os.readlink(os.path.join(root, EVALS_FILE)), "../real.sh")
@@ -697,7 +697,7 @@ class TestPinFilesAreReplaced(RollOutBase):
 
 class TestSeveralPins(RollOutBase):
     CHECK = ""
-    BOTH = {"commit-checks": "v1.1.0", "ai-output-evals": "v1.1.0"}
+    BOTH = {"commit-checks": "v1.1.0", "model-works": "v1.1.0"}
 
     def log_dir(self):
         return os.path.join(self.tmp, "logs")
@@ -708,7 +708,7 @@ class TestSeveralPins(RollOutBase):
         proc = self.roll(None, "--apply", "--log-dir", self.log_dir(), pins=self.BOTH)
         self.assertPasses(proc)
         subjects = git(root, "log", "--format=%s", start + "..HEAD").splitlines()
-        self.assertEqual(sorted(subjects), ["build: pin ai-output-evals at v1.1.0", "ci: load the shared commit checks at v1.1.0"])
+        self.assertEqual(sorted(subjects), ["build: pin model-works at v1.1.0", "ci: load the shared commit checks at v1.1.0"])
         self.assertEqual(len(subjects), 2)
         for sha in git(root, "log", "--format=%H", start + "..HEAD").splitlines():
             files = git(root, "show", "--name-only", "--format=", sha).splitlines()
@@ -725,14 +725,14 @@ class TestSeveralPins(RollOutBase):
         root = self.make_consumer("alpha", tag="v1.1.0", loader=LOADER_V2, evals="v1.0.0")
         start = self.head(root)
         self.assertPasses(self.roll(None, "--apply", pins=self.BOTH))
-        self.assertEqual(git(root, "log", "--format=%s", start + "..HEAD"), "build: pin ai-output-evals at v1.1.0")
+        self.assertEqual(git(root, "log", "--format=%s", start + "..HEAD"), "build: pin model-works at v1.1.0")
 
     def test_repository_that_loads_only_one_package(self):
         a = self.make_consumer("alpha", evals="v1.0.0", checks=False)
         b = self.make_consumer("beta")
         proc = self.roll(None, "--apply", pins=self.BOTH)
         self.assertPasses(proc)
-        self.assertEqual(git(a, "log", "--format=%s", "-1"), "build: pin ai-output-evals at v1.1.0")
+        self.assertEqual(git(a, "log", "--format=%s", "-1"), "build: pin model-works at v1.1.0")
         self.assertEqual(git(b, "log", "--format=%s", "-1"), "ci: load the shared commit checks at v1.1.0")
 
     def test_failing_second_commit_undoes_the_first(self):
@@ -1051,11 +1051,11 @@ class TestPushStop(RollOutBase):
         root = self.make_consumer("alpha", evals="v1.0.0")
         self.pre_push(root, HOOK_BG_HANG)
         body = "import json; print(json.dumps({'alpha': {'decision': 'hold', 'reason': 'not yet'}}))"
-        lst = self.write_list({"gates": {"ai-output-evals": [sys.executable, "-c", body]}})
-        proc = self.roll(None, "--apply", "--push", list_path=lst, pins={"commit-checks": "v1.1.0", "ai-output-evals": "v1.1.0"},
+        lst = self.write_list({"gates": {"model-works": [sys.executable, "-c", body]}})
+        proc = self.roll(None, "--apply", "--push", list_path=lst, pins={"commit-checks": "v1.1.0", "model-works": "v1.1.0"},
                          env=self.LIMIT)
         self.assertStoppedAndRecorded(root, proc, "committed, but git push")
-        self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .*; held: ai-output-evals \(gate: not yet\)")
+        self.assertRegex(proc.stdout, r"(?m)^BLOCKED        alpha: .*; held: model-works \(gate: not yet\)")
 
     def test_a_push_that_waits_past_its_limit_is_updated(self):
         root = self.make_consumer("alpha")
@@ -1413,9 +1413,9 @@ class TestRollOutWrapsTheVerifyScript(RollOutBase):
         # Like the new release's pre-commit: no commit while the staged script has the old shape.
         write(os.path.join(root, ".git/hooks/pre-commit"),
               "#!/bin/sh\ngit show :scripts/verify_commit.sh | grep -q '^main() {$'\n", 0o755)
-        self.consumers[0].update(packages=["ai-output-evals", "commit-checks"], files={"ai-output-evals": "scripts/eval.sh"})
-        proc = self.roll("", "--apply", pins={"ai-output-evals": "v0.2.0", "commit-checks": "v1.2.0"},
-                         env={"AI_OUTPUT_EVALS_PATH": evals})
+        self.consumers[0].update(packages=["model-works", "commit-checks"], files={"model-works": "scripts/eval.sh"})
+        proc = self.roll("", "--apply", pins={"model-works": "v0.2.0", "commit-checks": "v1.2.0"},
+                         env={"MODEL_WORKS_PATH": evals})
         self.assertPasses(proc)
         self.assertEqual(git(root, "log", "-2", "--format=%s").splitlines(),
-                         ["build: pin ai-output-evals at v0.2.0", "ci: load the shared commit checks at v1.2.0"])
+                         ["build: pin model-works at v0.2.0", "ci: load the shared commit checks at v1.2.0"])

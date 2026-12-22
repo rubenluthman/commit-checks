@@ -7,6 +7,8 @@
 - The `vale` check runs the Vale 3.30.0 that `install-tools` installs, checked by SHA-256, and no `vale` on `PATH` is used, so a newer local one can no longer pass text that CI then flags. Run `scripts/commit-checks install-tools` once on each machine after moving to this release. The workflow template installs it the same way. See [The house style](docs/house-style.md#local-runs-without-vale).
 - The error for a missing betterleaks or Vale names a command that runs in that repository, and this repository's `scripts/install-hooks.sh` installs both.
 - `docs/settings.md` and `docs/house-style.md` say how a project leaves the house style.
+- `roll-out` and `pins` know `typeface-production`, a package pinned in a pip requirements file. A move rewrites the commit and the version comment, installs the release into the repository's `venv` before its gate, and puts both back if the run is undone. See [Rolling out a release](docs/commands.md#rolling-out-a-release).
+- The package `ai-output-evals` is now `model-works`. `--pin` and `--package` take the new name; a list may use the old one for this release. Its clone is now found through `MODEL_WORKS_PATH` or `git config --global model-works.path`, no longer the `ai-output-evals` names.
 
 ## [0.12.1] - 2026-12-22
 

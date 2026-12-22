@@ -1,12 +1,13 @@
 """roll-out and pins for the Swift library pin types (markdown-engine, apple-dev-support) and the shell pin type
-(ai-output-evals), and the list keys they add. Fixtures only; consumer names are made up."""
+(model-works), and the list keys they add. Fixtures only; consumer names are made up."""
 import json
 import os
+import signal
 import subprocess
 import sys
 
 from support import env_for
-from test_rollout import RollOutBase, git, read, write
+from test_rollout import RollOutBase, git, read, wait_until, write
 
 MERGED_NAMES = ("apple-app-support", "apple-test-support")
 SWIFT_NAMES = ("markdown-engine", "apple-dev-support")
@@ -23,6 +24,18 @@ PBX = ('\t\tAB12 /* XCRemoteSwiftPackageReference "%(name)s" */ = {\n\t\t\tisa =
        '\t\t\trequirement = {\n\t\t\t\tkind = %(kind)s;\n\t\t\t\tversion = %(ver)s;\n\t\t\t};\n\t\t};\n')
 XC_RESOLVED = "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 SHELL = '#!/bin/sh\nset -eu\n# the evals pin\nEVALS_TAG="%(tag)s"\nEVALS_COMMIT="%(commit)s"  # pinned\necho "run $EVALS_TAG"\n'
+
+
+REQ = ("# tools, one per line\nfonttools==4.0.0\n"
+       "typeface-production[checks] @ git+https://example.com/acme/typeface-production@%(commit)s  # %(tag)s\n"
+       "typeface-production-extras==1.0\n# typeface-production is pinned above\npytest>=8\n")
+# Stands in for venv/bin/pip: venv/installed holds the commit last force-reinstalled, and `install -r` fails when the
+# requirements file holds a commit listed in .git/pip-fail.
+FAKE_PIP = ('#!/bin/sh\necho "$*" >> .git/pip-runs\ncase "$2" in\n'
+            '--no-deps) echo "${4##*@}" > venv/installed ;;\n'
+            '-r) if [ -f .git/pip-fail ] && grep -q -f .git/pip-fail "$3"; then echo "no such release" >&2; exit 1; fi ;;\n'
+            'esac\n')
+LOOK = "cp venv/installed .git/verify-installed && test -f node_modules/marker && cp .git/commit-checks-roll-out.json .git/record-seen"
 
 
 def manifest(name, req, owner="acme", git_suffix=""):
@@ -176,70 +189,71 @@ class TestSwiftLibraryTypes(PinTypeBase):
 class TestShellPin(PinTypeBase):
     def evals(self, text=None, tag="v1.0.0", **extra):
         text = text if text is not None else SHELL % {"tag": tag, "commit": self.sha[tag]}
-        return self.app("evals-app", {"scripts/eval.sh": text}, ["ai-output-evals"], files={"ai-output-evals": "scripts/eval.sh"}, **extra)
+        return self.app("evals-app", {"scripts/eval.sh": text}, ["model-works"], files={"model-works": "scripts/eval.sh"}, **extra)
 
     def test_edits_both_values_and_leaves_every_other_byte(self):
         root = self.evals()
-        proc = self.go("ai-output-evals", "v1.1.0", "--apply")
+        proc = self.go("model-works", "v1.1.0", "--apply")
         self.assertPasses(proc)
         self.assertEqual(read(os.path.join(root, "scripts/eval.sh")), SHELL % {"tag": "v1.1.0", "commit": self.sha["v1.1.0"]})
-        self.assertEqual(git(root, "log", "-1", "--format=%s"), "build: pin ai-output-evals at v1.1.0")
+        self.assertEqual(git(root, "log", "-1", "--format=%s"), "build: pin model-works at v1.1.0")
         self.assertEqual(git(root, "show", "--name-only", "--format=", "HEAD"), "scripts/eval.sh")
 
     def test_crlf_line_endings_survive(self):
         text = (SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}).replace("\n", "\r\n")
         root = self.evals(text)
-        self.assertPasses(self.go("ai-output-evals", "v1.1.0", "--apply"))
+        self.assertPasses(self.go("model-works", "v1.1.0", "--apply"))
         with open(os.path.join(root, "scripts/eval.sh"), "rb") as fh:
             self.assertEqual(fh.read(), (SHELL % {"tag": "v1.1.0", "commit": self.sha["v1.1.0"]}).replace("\n", "\r\n").encode())
 
     def test_already_current(self):
         root = self.evals(tag="v1.1.0")
         head = git(root, "rev-parse", "HEAD")
-        proc = self.go("ai-output-evals", "v1.1.0", "--apply")
+        proc = self.go("model-works", "v1.1.0", "--apply")
         self.assertPasses(proc)
         self.assertIn("CURRENT", proc.stdout)
         self.assertEqual(git(root, "rev-parse", "HEAD"), head)
 
     def test_a_wrong_commit_with_the_right_tag_is_moved(self):
         root = self.evals(SHELL % {"tag": "v1.1.0", "commit": "0" * 40})
-        self.assertPasses(self.go("ai-output-evals", "v1.1.0", "--apply"))
+        self.assertPasses(self.go("model-works", "v1.1.0", "--apply"))
         self.assertIn(self.sha["v1.1.0"], read(os.path.join(root, "scripts/eval.sh")))
 
     def test_a_missing_doubled_or_malformed_line_is_refused_and_nothing_is_edited(self):
         good = SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}
         cases = {
-            "no tag line": good.replace('EVALS_TAG="v1.0.0"\n', ""),
-            "no commit line": good.replace('EVALS_COMMIT="%s"  # pinned\n' % self.sha["v1.0.0"], ""),
-            "tag twice": good + 'EVALS_TAG="v1.0.1"\n',
-            "commit twice": good + 'EVALS_COMMIT="%s"\n' % self.sha["v1.0.1"],
-            "tag without quotes": good.replace('EVALS_TAG="v1.0.0"', "EVALS_TAG=v1.0.0"),
-            "tag not a release": good.replace('"v1.0.0"', '"main"'),
-            "short commit": good.replace(self.sha["v1.0.0"], self.sha["v1.0.0"][:12]),
-            "tag spelled by a variable": good.replace('EVALS_TAG="v1.0.0"', 'EVALS_TAG="$X"'),
+            "no tag line": (good.replace('EVALS_TAG="v1.0.0"\n', ""), "no EVALS_TAG line"),
+            "no commit line": (good.replace('EVALS_COMMIT="%s"  # pinned\n' % self.sha["v1.0.0"], ""), "no EVALS_COMMIT line"),
+            "tag twice": (good + 'EVALS_TAG="v1.0.1"\n', "EVALS_TAG is set 2 times"),
+            "commit twice": (good + 'EVALS_COMMIT="%s"\n' % self.sha["v1.0.1"], "EVALS_COMMIT is set 2 times"),
+            "tag without quotes": (good.replace('EVALS_TAG="v1.0.0"', "EVALS_TAG=v1.0.0"), "EVALS_TAG is not written as"),
+            "tag not a release": (good.replace('"v1.0.0"', '"main"'), "EVALS_TAG holds 'main', not a tag"),
+            "short commit": (good.replace(self.sha["v1.0.0"], self.sha["v1.0.0"][:12]), "EVALS_COMMIT holds %r, not a 40-character commit" % self.sha["v1.0.0"][:12]),
+            "tag spelled by a variable": (good.replace('EVALS_TAG="v1.0.0"', 'EVALS_TAG="$X"'), "EVALS_TAG holds '$X', not a tag"),
         }
-        for label, text in cases.items():
+        for label, (text, reason) in cases.items():
             with self.subTest(label):
                 root = self.evals(text)
                 head = git(root, "rev-parse", "HEAD")
-                proc = self.go("ai-output-evals", "v1.1.0", "--apply")
+                proc = self.go("model-works", "v1.1.0", "--apply")
                 self.assertBlocks(proc)
                 self.assertIn("BLOCKED", proc.stdout)
+                self.assertIn("scripts/eval.sh: " + reason, proc.stdout)
                 self.assertEqual(git(root, "rev-parse", "HEAD"), head)
                 self.assertEqual(git(root, "status", "--porcelain"), "")
                 self.consumers.clear()
 
     def test_an_entry_without_a_files_path_is_blocked(self):
-        self.app("evals-app", {"scripts/eval.sh": SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}}, ["ai-output-evals"])
-        proc = self.go("ai-output-evals", "v1.1.0")
+        self.app("evals-app", {"scripts/eval.sh": SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}}, ["model-works"])
+        proc = self.go("model-works", "v1.1.0")
         self.assertBlocks(proc)
         self.assertIn("no pin found", proc.stdout)
 
     def test_pins_reads_the_shell_pin_in_text_and_json(self):
         self.evals()
-        self.assertIn("v1.0.0", self.pins("ai-output-evals").stdout)
-        data = json.loads(self.pins("ai-output-evals", as_json=True).stdout)
-        pk = data["consumers"][0]["packages"]["ai-output-evals"]
+        self.assertIn("v1.0.0", self.pins("model-works").stdout)
+        data = json.loads(self.pins("model-works", as_json=True).stdout)
+        pk = data["consumers"][0]["packages"]["model-works"]
         self.assertEqual(pk["version"], "v1.0.0")
         self.assertEqual(pk["forms"][0]["kind"], "shell")
         self.assertEqual(pk["forms"][0]["file"], "scripts/eval.sh")
@@ -247,8 +261,253 @@ class TestShellPin(PinTypeBase):
 
     def test_pins_reports_a_malformed_shell_pin_as_a_problem(self):
         self.evals(SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]} + 'EVALS_TAG="v1.0.1"\n')
-        out = self.pins("ai-output-evals").stdout
+        out = self.pins("model-works").stdout
         self.assertIn("EVALS_TAG is set 2 times", out)
+
+
+class TestPipPin(PinTypeBase):
+    PKG = "typeface-production"
+
+    def fonts(self, text=None, tag="v1.0.0", gate=LOOK, venv=True):
+        text = text if text is not None else REQ % {"tag": tag, "commit": self.sha[tag]}
+        root = self.app("fonts-app", {"requirements.txt": text}, [self.PKG], files={self.PKG: "requirements.txt"},
+                        checks={self.PKG: ["sh", "-c", gate]})
+        write(os.path.join(root, ".git/info/exclude"), "venv/\nnode_modules/\n")
+        write(os.path.join(root, "node_modules/marker"), "x\n")
+        if venv:
+            write(os.path.join(root, "venv/bin/pip"), FAKE_PIP, 0o755)
+            write(os.path.join(root, "venv/installed"), self.sha[tag] + "\n")
+        return root
+
+    def move(self, *flags):
+        return self.go(self.PKG, "v1.1.0", "--apply", *flags)
+
+    def requirements(self, root):
+        with open(os.path.join(root, "requirements.txt"), "rb") as fh:
+            return fh.read().decode()
+
+    def installed(self, root):
+        return read(os.path.join(root, "venv/installed")).strip()
+
+    def pip_runs(self, root):
+        path = os.path.join(root, ".git/pip-runs")
+        return read(path).splitlines() if os.path.exists(path) else []
+
+    def runs_for(self, tag):
+        return ["install --no-deps --force-reinstall typeface-production[checks] @ "
+                "git+https://example.com/acme/typeface-production@" + self.sha[tag], "install -r requirements.txt"]
+
+    def assert_put_back(self, root, head):
+        self.assertUntouched(root, head)
+        self.assertEqual(self.installed(root), self.sha["v1.0.0"])
+        self.assertTrue(os.path.isfile(os.path.join(root, "node_modules/marker")))  # no npm ran, so it stays
+        self.assertEqual(self.pip_runs(root), self.runs_for("v1.1.0") + self.runs_for("v1.0.0"))
+        self.assertFalse(os.path.exists(os.path.join(root, ".git/commit-checks-roll-out.json")))
+
+    def test_pins_reads_the_line(self):
+        root = self.fonts()
+        proc = self.pins(self.PKG, as_json=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        out = proc.stdout
+        for part in ('"pip"', '"v1.0.0"', self.sha["v1.0.0"], '"requirements.txt"'):
+            self.assertIn(part, out)
+        self.assertEqual(self.pip_runs(root), [])
+
+    def test_a_move_edits_the_commit_and_the_comment_and_installs_before_the_gate(self):
+        root = self.fonts()
+        self.assertPasses(self.move())
+        self.assertEqual(self.requirements(root), REQ % {"tag": "v1.1.0", "commit": self.sha["v1.1.0"]})
+        self.assertEqual(git(root, "log", "-1", "--format=%s"), "build: pin typeface-production at v1.1.0")
+        self.assertEqual(git(root, "show", "--name-only", "--format=", "HEAD"), "requirements.txt")
+        self.assertEqual(self.pip_runs(root), self.runs_for("v1.1.0"))
+        self.assertEqual(read(os.path.join(root, ".git/verify-installed")).strip(), self.sha["v1.1.0"])  # the gate saw it
+        record = json.loads(read(os.path.join(root, ".git/record-seen")))
+        self.assertEqual(record["reinstall"], [[self.PKG, "requirements.txt"]])
+
+    def test_crlf_and_another_spelling_of_the_name_are_kept(self):
+        text = (REQ % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}).replace("typeface-production[", "Typeface_Production[")
+        text = text.replace("\n", "\r\n")
+        root = self.fonts(text)
+        self.assertPasses(self.move())
+        self.assertEqual(self.requirements(root), text.replace(self.sha["v1.0.0"], self.sha["v1.1.0"]).replace("# v1.0.0", "# v1.1.0"))
+
+    def test_already_current_installs_nothing(self):
+        root = self.fonts(tag="v1.1.0")
+        head = self.head(root)
+        proc = self.move()
+        self.assertPasses(proc)
+        self.assertIn("CURRENT", proc.stdout)
+        self.assertEqual(self.head(root), head)
+        self.assertEqual(self.pip_runs(root), [])
+
+    def test_a_line_it_cannot_trust_is_refused_and_nothing_is_edited_or_installed(self):
+        good = REQ % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}
+        line = good.split("\n")[2]
+        cases = {
+            "missing": (good.replace(line + "\n", ""), "0 lines"),
+            "doubled": (good + line + "\n", "2 lines"),
+            "also without a URL": (good + "typeface_production>=1\n", "2 lines"),
+            "a tag instead of a commit": (good.replace(self.sha["v1.0.0"], "v1.0.0"), "not written as"),
+            "a short commit": (good.replace(self.sha["v1.0.0"], self.sha["v1.0.0"][:12]), "not written as"),
+            "no comment": (good.replace("  # v1.0.0", ""), "not written as"),
+            "a comment that is no release": (good.replace("# v1.0.0", "# latest"), "not written as"),
+            "another release's tag": (good.replace("# v1.0.0", "# v1.0.1"), "another commit"),
+            "a tag the package lacks": (good.replace("# v1.0.0", "# v9.9.9"), "not a tag"),
+        }
+        for label, (text, why) in cases.items():
+            with self.subTest(label):
+                self.consumers.clear()
+                root = self.fonts(text)
+                head = self.head(root)
+                proc = self.move()
+                self.assertBlocks(proc)
+                self.assertIn(why, proc.stdout)
+                self.assertUntouched(root, head)
+                self.assertEqual(self.pip_runs(root), [])
+
+    def test_an_untracked_file_is_refused(self):
+        root = self.fonts()
+        git(root, "rm", "-q", "--cached", "requirements.txt")
+        write(os.path.join(root, ".git/info/exclude"), "venv/\nnode_modules/\nrequirements.txt\n")
+        git(root, "commit", "-q", "-m", "chore: untrack")
+        head = self.head(root)
+        proc = self.move()
+        self.assertBlocks(proc)
+        self.assertIn("BLOCKED        fonts-app: requirements.txt is not a tracked file", proc.stdout)
+        self.assertEqual(self.head(root), head)
+        self.assertEqual(self.requirements(root), REQ % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]})
+        self.assertEqual(self.pip_runs(root), [])
+
+    def test_without_a_venv_the_move_is_blocked_even_in_a_dry_run(self):
+        root = self.fonts(venv=False)
+        head = self.head(root)
+        for flags in ((), ("--apply",)):
+            proc = self.go(self.PKG, "v1.1.0", *flags)
+            self.assertBlocks(proc)
+            self.assertIn("no venv/bin/pip", proc.stdout)
+            self.assertUntouched(root, head)
+
+    def test_a_failed_install_puts_back_the_file_and_the_package(self):
+        root = self.fonts()
+        write(os.path.join(root, ".git/pip-fail"), self.sha["v1.1.0"] + "\n")
+        head = self.head(root)
+        proc = self.move()
+        self.assertBlocks(proc)
+        self.assertFalse(os.path.exists(os.path.join(root, ".git/verify-installed")))  # the gate never ran
+        self.assert_put_back(root, head)
+
+    def test_a_failed_gate_puts_back_the_file_and_the_package(self):
+        root = self.fonts(gate="exit 1")
+        head = self.head(root)
+        self.assertBlocks(self.move())
+        self.assert_put_back(root, head)
+
+    def test_a_stopped_run_puts_back_the_file_and_the_package(self):
+        root = self.fonts(gate="echo x > .git/gate-started; exec sleep 300")
+        head = self.head(root)
+        proc = self.roll_started(None, "--apply", pins={self.PKG: "v1.1.0"}, env={"TYPEFACE_PRODUCTION_PATH": self.pkg})
+        wait_until(self, lambda: os.path.isfile(os.path.join(root, ".git/gate-started")), "the gate to start")
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=60)
+        self.assert_put_back(root, head)
+
+    def test_a_package_that_cannot_be_put_back_is_reported_with_the_commands(self):
+        root = self.fonts()
+        write(os.path.join(root, ".git/pip-fail"), "%s\n%s\n" % (self.sha["v1.0.0"], self.sha["v1.1.0"]))
+        head = self.head(root)
+        proc = self.move()
+        self.assertBlocks(proc)
+        self.assertIn("cannot install the old typeface-production again", proc.stdout)
+        self.assertIn("venv/bin/pip install --no-deps --force-reinstall 'typeface-production[checks] @ ", proc.stdout)
+        self.assertIn("then venv/bin/pip install -r requirements.txt", proc.stdout)
+        self.assertUntouched(root, head)
+
+    def test_a_move_that_waits_but_cannot_be_put_back_needs_a_look(self):
+        """A version bump is a wait, which passes; a venv left on the new release must not pass."""
+        for stuck in (False, True):
+            with self.subTest(stuck=stuck):
+                self.consumers.clear()
+                root = self.fonts()
+                write(os.path.join(root, ".git/info/exclude"), "venv/\nnode_modules/\nscripts/\n")
+                write(os.path.join(root, "scripts/commit-checks"), "#!/bin/sh\necho 'bump the version'\nexit 1\n", 0o755)
+                if stuck:
+                    write(os.path.join(root, ".git/pip-fail"), self.sha["v1.0.0"] + "\n")
+                proc = self.move()
+                if stuck:
+                    self.assertBlocks(proc)
+                    self.assertIn("BLOCKED", proc.stdout)
+                    self.assertIn("cannot install the old typeface-production again", proc.stdout)
+                else:
+                    self.assertPasses(proc)
+                    self.assertIn("WAITS", proc.stdout)
+                    self.assertEqual(self.installed(root), self.sha["v1.0.0"])
+
+    def test_a_dead_runs_record_puts_back_the_package_too(self):
+        root = self.fonts()
+        head = self.head(root)
+        self.assertPasses(self.move())  # one unpushed commit, as a run killed after committing leaves it
+        os.unlink(os.path.join(root, ".git/pip-runs"))
+        record = {"format": 1, "start": head, "default": "main", "collab": False, "files": ["requirements.txt"],
+                  "subjects": ["build: pin typeface-production at v1.1.0"], "pid": 2 ** 22 + 1, "started": 0,
+                  "reinstall": [[self.PKG, "requirements.txt"]]}
+        write(os.path.join(root, ".git/commit-checks-roll-out.json"), json.dumps(record))
+        proc = self.move()
+        self.assertPasses(proc)
+        self.assertIn("RESTORED", proc.stdout)
+        self.assertEqual(self.pip_runs(root), self.runs_for("v1.0.0") + self.runs_for("v1.1.0"))
+
+    def test_a_record_with_an_unreadable_reinstall_list_is_left_alone(self):
+        root = self.fonts()
+        head = self.head(root)
+        for bad in ("x", [["nope", "requirements.txt"]], [[self.PKG]]):
+            with self.subTest(bad=bad):
+                record = {"format": 1, "start": head, "default": "main", "collab": False, "files": ["requirements.txt"],
+                          "subjects": [], "pid": 2 ** 22 + 1, "started": 0, "reinstall": bad}
+                write(os.path.join(root, ".git/commit-checks-roll-out.json"), json.dumps(record))
+                proc = self.move()
+                self.assertBlocks(proc)
+                self.assertIn("cannot be read", proc.stdout)
+                self.assertEqual(self.pip_runs(root), [])
+
+
+class TestRenamedPackage(PinTypeBase):
+    OLD = "ai-output-evals"
+
+    def evals(self, packages, **extra):
+        return self.app("evals-app", {"scripts/eval.sh": SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}},
+                        packages, **extra)
+
+    def test_a_list_that_uses_the_old_name_still_moves_the_pin_and_runs_the_gate(self):
+        root = self.evals([self.OLD], files={self.OLD: "scripts/eval.sh"}, checks={self.OLD: ["sh", "-c", "echo x > .git/check-ran"]})
+        write(os.path.join(self.tmp, "gate.py"), "open('gate-ran', 'w').close()\n"
+              "print('{\"evals-app\": {\"decision\": \"go\", \"reason\": \"ok\"}}')\n")
+        lst = self.write_list({"gates": {self.OLD: [sys.executable, "gate.py"]}})
+        proc = self.roll(None, "--apply", list_path=lst, pins={"model-works": "v1.1.0"})
+        self.assertPasses(proc)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "gate-ran")))
+        self.assertIn(self.sha["v1.1.0"], read(os.path.join(root, "scripts/eval.sh")))
+        self.assertTrue(os.path.exists(os.path.join(root, ".git/check-ran")))
+
+    def test_a_table_that_holds_both_names_is_refused(self):
+        self.evals(["model-works"], files={"model-works": "scripts/eval.sh"})
+        entry = self.consumers[-1]
+        for key, value in (("files", "scripts/eval.sh"), ("checks", ["true"]), ("gates", ["true"]), ("packages", None)):
+            with self.subTest(key):
+                before = dict(entry)
+                extra = {}
+                if key == "gates":
+                    extra = {"gates": {self.OLD: value, "model-works": value}}
+                elif key == "packages":
+                    entry["packages"] = [self.OLD, "model-works"]
+                else:
+                    entry[key] = {self.OLD: value, "model-works": value}
+                self.assertErrors(self.pins("model-works", extra=extra), "twice")
+                entry.clear()
+                entry.update(before)
+
+    def test_the_old_name_is_not_accepted_on_the_command_line(self):
+        self.evals([self.OLD], files={self.OLD: "scripts/eval.sh"})
+        self.assertErrors(self.go(self.OLD, "v1.1.0"), "model-works")
 
 
 class TestListKeys(PinTypeBase):
@@ -296,13 +555,13 @@ class TestListKeys(PinTypeBase):
                 self.assertNotIn(old, proc.stderr.split("needs one of", 1)[-1])
 
     def test_files(self):
-        self.check(lambda e, x: e.update(files={"ai-output-evals": "scripts/eval.sh"}), ok=True)
+        self.check(lambda e, x: e.update(files={"model-works": "scripts/eval.sh"}), ok=True)
         self.check(lambda e, x: e.update(files={"nope": "a.sh"}), "unknown package")
-        self.check(lambda e, x: e.update(files={"ai-output-evals": "/etc/eval.sh"}), "relative path")
-        self.check(lambda e, x: e.update(files={"ai-output-evals": "../eval.sh"}), "relative path")
-        self.check(lambda e, x: e.update(files={"ai-output-evals": "a/../../eval.sh"}), "relative path")
-        self.check(lambda e, x: e.update(files={"ai-output-evals": ""}), "relative path")
-        self.check(lambda e, x: e.update(files={"ai-output-evals": 4}), "relative path")
+        self.check(lambda e, x: e.update(files={"model-works": "/etc/eval.sh"}), "relative path")
+        self.check(lambda e, x: e.update(files={"model-works": "../eval.sh"}), "relative path")
+        self.check(lambda e, x: e.update(files={"model-works": "a/../../eval.sh"}), "relative path")
+        self.check(lambda e, x: e.update(files={"model-works": ""}), "relative path")
+        self.check(lambda e, x: e.update(files={"model-works": 4}), "relative path")
         self.check(lambda e, x: e.update(files=["scripts/eval.sh"]), "files must be an object")
 
     def test_library(self):

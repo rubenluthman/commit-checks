@@ -7,39 +7,22 @@ two values in place and leaves every other byte of the file alone.
 """
 from __future__ import annotations
 
-import os
 import re
 from typing import Dict, List, Optional, Tuple
 
 from .errors import CheckError
-from .pins import SHA, TAG, Pin, PinType, Reading, Target, _local_clone, _verified_tag, form
+from .pins import SHA, TAG, ListedPin, Pin, Reading, Target, form
 from .pins_swift import _read_tracked
 
 
-class ShellPin(PinType):
+class ShellPin(ListedPin):
     def __init__(self, name: str, prefix: str):
-        self.name = name
+        super().__init__(name)
         self.prefix = prefix
-        self.env = name.upper().replace("-", "_") + "_PATH"
         # Any line that assigns the variable, however it is written: counted to refuse a doubled or a malformed one.
         self.loose = {key: re.compile(r"^[ \t]*(?:export[ \t]+)?%s_%s[ \t]*=" % (re.escape(prefix), key), re.M) for key in ("TAG", "COMMIT")}
         self.strict = {key: re.compile(r'^(?P<head>(?:export[ \t]+)?%s_%s=")(?P<v>[^"\r\n]*)(?P<tail>"[ \t]*(?:#[^\r\n]*)?)(?=\r?$)' % (re.escape(prefix), key), re.M)
                        for key in ("TAG", "COMMIT")}
-
-    def subject(self, tag: str) -> str:
-        return "build: pin %s at %s" % (self.name, tag)
-
-    def clone(self) -> str:
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return _local_clone(self.env, self.name + ".path", here)
-
-    def resolve_target(self, tag: str) -> Target:
-        repo = self.clone()
-        return Target(self.name, tag, _verified_tag(repo, tag), repo)
-
-    def _file(self, entry: Optional[dict]) -> Optional[str]:
-        rel = ((entry or {}).get("files") or {}).get(self.name)
-        return rel if isinstance(rel, str) and rel else None
 
     def _values(self, text: str) -> Tuple[Optional[str], Optional[str], List[str]]:
         """(tag, commit, problems): a value is None when its line is missing, doubled or malformed."""
@@ -97,4 +80,4 @@ class ShellPin(PinType):
         return Pin("update", old, {rel: new.encode("utf-8")})
 
 
-SHELL_PIN_TYPES = [ShellPin("ai-output-evals", "EVALS")]
+SHELL_PIN_TYPES = [ShellPin("model-works", "EVALS")]  # the file's variables kept their names
