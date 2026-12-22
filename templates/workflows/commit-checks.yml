@@ -19,14 +19,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Install betterleaks
+      - name: Install the pinned tools
         run: scripts/commit-checks install-tools
-      - name: Install Vale 3.30.0
-        run: |
-          curl -sSfL -o vale.tar.gz https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_Linux_64-bit.tar.gz
-          echo "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819  vale.tar.gz" | sha256sum -c -
-          tar -xzf vale.tar.gz vale
-          sudo mv vale /usr/local/bin/vale
       - name: Commit checks
         env:
           COMMIT_CHECKS_PRIVATE_NAMES: ${{ secrets.COMMIT_CHECKS_PRIVATE_NAMES }}

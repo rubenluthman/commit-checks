@@ -14,8 +14,9 @@ prefix: '^(?:\d+[a-z]?\.)+\d*\s'
 # opening brackets and quotes; one unit (single capital, I contraction,
 # acronym, CamelCase, lowercase prefix on an acronym, file name, version,
 # listed name); any number of "/unit" or "/lowercase-word" parts; closing brackets and quotes plus . , : ; ? !
-# It is one pattern because a separate slash entry would repeat the name list,
-# and two copies drift.
+# It is one pattern because Vale reads each entry alone. The units are written
+# twice inside it, before the slash and after it; a rule test fails when the two
+# copies differ.
 # A multi-word name is a plain entry of its own: Vale joins exceptions into its
 # tokenizer, so the name is one word and a lone part of it stays flagged.
 exceptions:

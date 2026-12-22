@@ -245,7 +245,7 @@ class EngineFailureTests(Base):
             self.assertPasses(proc)
 
     def test_betterleaks_missing_is_an_error(self):
-        self._all(None, "run scripts/commit-checks install-tools")
+        self._all(None, "run python3 -B -m commit_checks install-tools")
 
     def test_wrong_version_is_an_error(self):
         self._all("echo 2.0.2", "2.0.3 is required")

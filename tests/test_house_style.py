@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import unittest
 
-from support import Base, PKG
+from support import Base, PKG, VALE
 
 from commit_checks import vale
 
@@ -44,9 +44,10 @@ class HouseStyleRuleTests(Base):
 
     @classmethod
     def setUpClass(cls):
-        cls.exe = shutil.which("vale")
-        if not cls.exe:
-            raise AssertionError("vale is not installed; the rule tests cannot run (brew install vale)")
+        cls.exe = VALE
+        if not os.path.isfile(cls.exe):
+            raise AssertionError("vale is not installed at %s; the rule tests cannot run "
+                                 "(run python3 -B -m commit_checks install-tools)" % cls.exe)
         cls.work = os.path.realpath(tempfile.mkdtemp(prefix="cc-style-"))
         cls.addClassCleanup(shutil.rmtree, cls.work, True)
         with open(os.path.join(cls.work, ".vale.ini"), "w", encoding="utf-8") as fh:
@@ -85,6 +86,17 @@ class HouseStyleRuleTests(Base):
             meta = json.load(fh)
         self.assertIn("feed", meta)
         self.assertEqual(meta["vale_version"], ">=" + vale.VALE_VERSION)
+
+    def test_the_two_copies_of_the_heading_units_are_the_same(self):
+        with open(os.path.join(RULES, "Headings.yml"), encoding="utf-8") as fh:
+            entry = [line for line in fh.read().split("\n") if line.startswith("  - '^")]
+        self.assertEqual(len(entry), 1)
+        pattern = entry[0][len("  - '"):-1].replace("''", "'")
+        before, after = pattern.split(")(?:/(?:")  # the units, then "/" and the units again
+        first = before.split("]*(?:", 1)[1]
+        second, _, _rest = after.rpartition("|[a-z][\\w-]*))*")
+        self.assertIn("Apple", first)  # the split found the units, not an empty string twice
+        self.assertEqual(second, first)
 
     def test_promotional_words_alert(self):
         found = self.matches(self.alerts("should-alert.md"), "Promotional")

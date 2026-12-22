@@ -41,10 +41,10 @@ class ToolsTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.fetches = []
 
-    def install(self, blob, want=None, version="9.9.9"):
+    def install(self, blob, want=None, version="9.9.9", name="betterleaks"):
         """Run install with a fake fetch serving blob; the pinned hash is want, else the blob's own."""
         want = want or hashlib.sha256(blob).hexdigest()
-        spec = dict(tools.TOOLS["betterleaks"], version=version, platforms={PLAT: want})
+        spec = dict(tools.TOOLS[name], version=version, platforms={PLAT: want})
 
         def fetch(url, dest):
             self.fetches.append(url)
@@ -52,15 +52,16 @@ class ToolsTests(unittest.TestCase):
                 fh.write(blob)
 
         with mock.patch.dict(os.environ, {"COMMIT_CHECKS_TOOLS_DIR": self.dir}), \
-                mock.patch.dict(tools.TOOLS, {"betterleaks": spec}):
-            return tools.install("betterleaks", fetch=fetch, plat=PLAT)
+                mock.patch.dict(tools.TOOLS, {name: spec}):
+            return tools.install(name, fetch=fetch, plat=PLAT)
 
-    def target(self, version="9.9.9"):
-        return os.path.join(self.dir, "betterleaks", version, "betterleaks")
+    def target(self, version="9.9.9", name="betterleaks"):
+        return os.path.join(self.dir, name, version, name)
 
-    def assertNothingLeft(self, version="9.9.9"):
-        self.assertFalse(os.path.lexists(self.target(version)))
-        self.assertEqual(os.listdir(os.path.dirname(self.target(version))), [])  # no temp file either
+    def assertNothingLeft(self, version="9.9.9", name="betterleaks"):
+        target = self.target(version, name)
+        self.assertFalse(os.path.lexists(target))
+        self.assertEqual(os.listdir(os.path.dirname(target)), [])  # no temp file either
 
     def test_a_good_install_places_an_executable_binary(self):
         self.assertIn("installed", self.install(tarball()))
@@ -119,12 +120,45 @@ class ToolsTests(unittest.TestCase):
             self.assertEqual(fh.read(), GOOD)
 
     def test_the_table_holds_a_checksum_for_each_platform(self):
-        spec = tools.TOOLS["betterleaks"]
-        self.assertEqual(set(spec["platforms"]), {"darwin_arm64", "darwin_x64", "linux_x64", "linux_arm64"})
-        for plat, digest in spec["platforms"].items():
-            self.assertRegex(digest, r"^[0-9a-f]{64}$", plat)
-            self.assertIn("v%s/betterleaks_%s_%s.tar.gz" % (spec["version"], spec["version"], plat),
-                          spec["url"].format(v=spec["version"], platform=plat))
+        for name, spec in tools.TOOLS.items():
+            with self.subTest(name=name):
+                self.assertEqual(set(spec["platforms"]), {"darwin_arm64", "darwin_x64", "linux_x64", "linux_arm64"})
+                for plat, digest in spec["platforms"].items():
+                    self.assertRegex(digest, r"^[0-9a-f]{64}$", plat)
+
+    def test_each_platform_downloads_the_archive_the_release_names(self):
+        base = "https://github.com/%s/releases/download/v%s/%s_%s_%s.tar.gz"
+        repos = {"betterleaks": "betterleaks/betterleaks", "vale": "vale-cli/vale"}
+        vale_names = {"darwin_arm64": "macOS_arm64", "darwin_x64": "macOS_64-bit", "linux_x64": "Linux_64-bit",
+                      "linux_arm64": "Linux_arm64"}
+
+        def fetch(url, dest):
+            self.fetches.append(url)
+            raise CheckError("stop here")
+
+        for name, repo in repos.items():
+            version = tools.TOOLS[name]["version"]
+            for plat in vale_names:
+                with self.subTest(name=name, plat=plat):
+                    self.fetches.clear()
+                    with mock.patch.dict(os.environ, {"COMMIT_CHECKS_TOOLS_DIR": self.dir}):
+                        with self.assertRaisesRegex(CheckError, "stop here"):
+                            tools.install(name, fetch=fetch, plat=plat)
+                    release = vale_names[plat] if name == "vale" else plat
+                    self.assertEqual(self.fetches, [base % (repo, version, name, version, release)])
+
+    def test_vale_is_accepted_only_when_it_reports_the_pinned_version(self):
+        for answer, ok in (("vale version 9.9.9", True), ("9.9.9", False), ("vale version 9.9.10", False),
+                           ("vale version 9.9.9-rc1", False)):
+            with self.subTest(answer=answer):
+                blob = tarball(member="vale", data=("#!/bin/sh\n[ \"$1\" = --version ] && echo '%s'\n" % answer).encode())
+                shutil.rmtree(os.path.join(self.dir, "vale"), True)
+                if ok:
+                    self.assertIn("installed vale 9.9.9", self.install(blob, name="vale"))
+                else:
+                    with self.assertRaisesRegex(CheckError, "does not report version 9.9.9"):
+                        self.install(blob, name="vale")
+                    self.assertNothingLeft(name="vale")
 
 
 if __name__ == "__main__":

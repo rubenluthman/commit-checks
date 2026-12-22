@@ -19,6 +19,8 @@ Rules live only in `commit_checks/styles/HouseStyle/*.yml`; every rule needs a `
 
 ## Settings in a repository
 
+To leave the house style, set `"vale": {"globs": []}` in `.commit-checks.json`, which turns the check off, or add a `.vale.ini` whose sections name no `HouseStyle`, which replaces it with your own rules.
+
 With no `.vale.ini`, the check applies every rule to the tracked Markdown files at `error` level. To allow names, check more file types or change `MinAlertLevel`, add a `.vale.ini`. It needs a `StylesPath` and no `Packages` line:
 
 ```ini
@@ -43,7 +45,7 @@ Vale reads the comments of a code file with a grammar, which the check installs 
 
 ## Local runs without Vale
 
-In a repository with a `CONTRIBUTING.md`, a missing or old `vale` is a notice and a skip on a local run, and CI still runs the check. Any other repository fails. `vale` is missing from a default macOS install: `brew install vale`.
+In a repository with a `CONTRIBUTING.md`, a missing Vale is a notice and a skip on a local run, and CI still runs the check. Any other repository fails. A Vale installed by a package manager is not used: run `scripts/commit-checks install-tools`, which installs the pinned release.
 
 ## House style paragraph
 

@@ -19,6 +19,7 @@ from commit_checks import tools  # noqa: E402
 
 TOOLS_DIR = tools.tools_dir()  # the real one: env_for passes it on, since the suite strips COMMIT_CHECKS*
 BETTERLEAKS = tools.tool_path("betterleaks")
+VALE = tools.tool_path("vale")
 
 _rng = random.Random(20261119)
 
@@ -177,16 +178,29 @@ def fake_bin_dir():
     return d
 
 
-def fake_tools_dir(script_body, version=tools.BETTERLEAKS_VERSION):
-    """A tools folder holding a fake betterleaks (a shell script), for failure-mode tests; None leaves it empty."""
+def _fake_dir(name, version, script_body):
+    """A tools folder with the real tools, except `name`: a shell script at that version, or nothing for None."""
     d = tempfile.mkdtemp(prefix="cc-faketools-")
+    for other in tools.TOOLS:
+        if other != name:
+            os.symlink(os.path.join(TOOLS_DIR, other), os.path.join(d, other))
     if script_body is not None:
-        p = os.path.join(d, "betterleaks", version, "betterleaks")
+        p = os.path.join(d, name, version, name)
         os.makedirs(os.path.dirname(p))
         with open(p, "w") as fh:
             fh.write("#!/bin/sh\n" + script_body + "\n")
         os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
     return d
+
+
+def fake_tools_dir(script_body, version=tools.BETTERLEAKS_VERSION):
+    """A fake betterleaks, for failure-mode tests; None leaves it out."""
+    return _fake_dir("betterleaks", version, script_body)
+
+
+def fake_vale_dir(script_body, version=tools.VALE_VERSION):
+    """A fake Vale; None leaves it out."""
+    return _fake_dir("vale", version, script_body)
 
 
 def fake_scanner(findings="[]", state="complete", version=tools.BETTERLEAKS_VERSION, count=None, exit_code=0,
@@ -215,7 +229,7 @@ class Base(unittest.TestCase):
         before = len(_leaks)
         self.addCleanup(self._check_nothing_left_open, before)
         if not os.path.isfile(BETTERLEAKS):
-            self.fail("betterleaks is not installed at %s; run scripts/commit-checks install-tools" % BETTERLEAKS)
+            self.fail("betterleaks is not installed at %s; run python3 -B -m commit_checks install-tools" % BETTERLEAKS)
         self.repos = []
 
     def repo(self, *a, **kw):

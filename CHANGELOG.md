@@ -2,6 +2,10 @@
 
 ## [0.13.0] - Unreleased
 
+- The `vale` check runs the Vale 3.30.0 that `install-tools` installs, checked by SHA-256, and no `vale` on `PATH` is used, so a newer local one can no longer pass text that CI then flags. Run `scripts/commit-checks install-tools` once on each machine after moving to this release. The workflow template installs it the same way. See [The house style](docs/house-style.md#local-runs-without-vale).
+- The error for a missing betterleaks or Vale names a command that runs in that repository, and this repository's `scripts/install-hooks.sh` installs both.
+- `docs/settings.md` and `docs/house-style.md` say how a project leaves the house style.
+
 ## [0.12.1] - 2026-12-22
 
 - New setting `own_name`: a repository that is on the private-names list, such as a private project written as going public, passes on its own name, and any other listed name still fails. A public repository with it is an error. See [Private names](docs/settings.md#private-names).

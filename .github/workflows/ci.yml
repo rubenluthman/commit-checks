@@ -21,21 +21,13 @@ jobs:
           # The system python3 is the 3.9 that runs the hooks on a Mac.
           - os: macos-latest
             python: system
-            vale: macOS_arm64
-            valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
           - os: ubuntu-latest
             python: "3.15"
-            vale: Linux_64-bit
-            valesha: 7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
           - os: macos-latest
             python: "3.15"
-            vale: macOS_arm64
-            valesha: c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc
           # The next CPython pre-release. A failure here fails the run like any other row.
           - os: ubuntu-latest
             python: "3.16"
-            vale: Linux_64-bit
-            valesha: 7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
     name: test (${{ matrix.os }}, ${{ matrix.python }} python)
     runs-on: ${{ matrix.os }}
     steps:
@@ -56,17 +48,8 @@ jobs:
       - name: Require Python 3.9
         if: matrix.python == 'system'
         run: python3 -c 'import sys; print(sys.version); assert sys.version_info[:2] == (3, 9)'
-      - name: Install betterleaks
+      - name: Install the pinned tools
         run: PYTHONPATH=. python3 -B -m commit_checks install-tools
-      - name: Install Vale 3.30.0
-        run: |
-          curl -sSfL -o vale.tar.gz "https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_${{ matrix.vale }}.tar.gz"
-          echo "${{ matrix.valesha }}  vale.tar.gz" > vale.sha256
-          shasum -a 256 -c vale.sha256
-          tar -xzf vale.tar.gz vale
-          mkdir -p "$HOME/bin" && mv vale "$HOME/bin/vale"
-          echo "$HOME/bin" >> "$GITHUB_PATH"
-          rm -f vale.tar.gz vale.sha256
       - name: Tests
         run: python3 -B tests/run.py
       - name: Canary

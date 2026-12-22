@@ -8,9 +8,9 @@ import tempfile
 import zipfile
 from unittest import mock
 
-from support import Base, fake_keys, fake_bin_dir, path_with
+from support import Base, fake_keys, fake_bin_dir, fake_vale_dir, path_with
 
-from commit_checks import vale
+from commit_checks import tools, vale
 from commit_checks.errors import CheckError
 
 KEYS = fake_keys()
@@ -87,17 +87,50 @@ class ValeTests(Base):
         r.settings(vale={"globs": ["*.md", "*.txt"], "exclude": ["docs/*"]})
         self.assertBlocks(r.run("verify"), "a.txt")
 
-    def _with_fake_vale(self, r, body, env=None, version="3.30.0", answer=None, sync="exit 0"):
+    def _with_fake_vale(self, r, body, env=None, answer=None, sync="exit 0"):
+        """Run verify with a fake Vale as the pinned one; a body of None leaves Vale out of the tools folder."""
+        script = None
+        if body is not None:
+            answer = answer or 'echo "vale version %s"' % vale.VALE_VERSION
+            script = 'if [ "$1" = --version ]; then %s; exit; fi\nif [ "$1" = sync ]; then %s; fi\n%s' % (answer, sync, body)
+        d = fake_vale_dir(script)
+        self.addCleanup(shutil.rmtree, d, True)
+        return r.run("verify", env={"COMMIT_CHECKS_TOOLS_DIR": d, **(env or {})})
+
+    def _vale_on_path(self, r):
+        """A Vale on PATH that says it is the pinned release, leaves a mark when run and passes everything."""
         d = fake_bin_dir()
         self.addCleanup(shutil.rmtree, d, True)
-        if body is not None:
-            p = os.path.join(d, "vale")
-            with open(p, "w") as fh:
-                answer = answer or 'echo "vale version %s"' % version
-                fh.write('#!/bin/sh\nif [ "$1" = --version ]; then %s; exit; fi\nif [ "$1" = sync ]; then %s; fi\n%s\n'
-                         % (answer, sync, body))
-            os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
-        return r.run("verify", path=path_with(d), env=env)
+        p, mark = os.path.join(d, "vale"), os.path.join(d, "ran")
+        with open(p, "w") as fh:
+            fh.write('#!/bin/sh\ntouch "%s"\nif [ "$1" = --version ]; then echo "vale version %s"; fi\n'
+                     % (mark, vale.VALE_VERSION))
+        os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        return path_with(d), mark
+
+    def test_a_vale_on_path_is_never_run(self):
+        r = vale_repo(self)
+        r.stage("a.md", "This is a foo" + "bar sentence.\n")
+        path, mark = self._vale_on_path(r)
+        self.assertBlocks(r.run("verify", path=path), "FAIL vale: a.md:1")
+        self.assertFalse(os.path.exists(mark))
+        d = fake_vale_dir(None)  # no pinned Vale: the one on PATH still does not stand in
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertErrors(r.run("verify", path=path, env={"COMMIT_CHECKS_TOOLS_DIR": d}), "is not installed")
+        self.assertFalse(os.path.exists(mark))
+
+    def test_the_missing_vale_message_names_a_command_that_runs_in_the_repository(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        self.assertErrors(self._with_fake_vale(r, None), "run python3 -B -m commit_checks install-tools")
+        r.write("scripts/commit-checks", "#!/bin/sh\n")
+        self.assertErrors(self._with_fake_vale(r, None), "run scripts/commit-checks install-tools")
+
+    def test_a_repository_that_turns_vale_off_needs_no_vale(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        r.settings(vale={"globs": []})
+        self.assertPasses(self._with_fake_vale(r, None))
 
     def _contributing_repo(self):
         r = vale_repo(self)
@@ -111,14 +144,14 @@ class ValeTests(Base):
     def test_vale_missing_is_an_error(self):
         r = vale_repo(self)
         r.stage("a.md", "fine\n")
-        self.assertErrors(self._with_fake_vale(r, None), "vale is not installed")
+        self.assertErrors(self._with_fake_vale(r, None), "vale 3.30.0 is not installed")
 
     def test_vale_missing_with_contributing_is_a_notice_locally_and_an_error_in_ci(self):
         r = self._contributing_repo()
         proc = self._with_fake_vale(r, None, env={"CI": ""})
         self.assertPasses(proc)
         self.assertIn("NOTICE", proc.stderr)
-        self.assertErrors(self._with_fake_vale(r, None, env={"CI": "1"}), "vale is not installed")
+        self.assertErrors(self._with_fake_vale(r, None, env={"CI": "1"}), "is not installed")
 
     def test_a_failing_sync_is_an_error(self):
         r = vale_repo(self)
@@ -135,19 +168,15 @@ class ValeTests(Base):
         r.stage("a.md", "fine\n")
         self.assertErrors(self._with_fake_vale(r, "echo nonsense; exit 1"), "no readable alerts")
 
-    def test_an_older_vale_is_an_error(self):
-        r = vale_repo(self)
-        r.stage("a.md", "fine\n")
-        # 3.4.0 sorts after 3.30.0 as text, so a string comparison would accept it.
-        self.assertErrors(self._with_fake_vale(r, "exit 0", version="3.4.0"),
-                          "vale 3.4.0 is older than 3.30.0 (brew upgrade vale)")
-
-    def test_an_older_vale_with_contributing_is_a_notice_locally_and_an_error_in_ci(self):
+    def test_another_version_is_an_error_even_with_contributing(self):
         r = self._contributing_repo()
-        proc = self._with_fake_vale(r, "exit 2", env={"CI": ""}, version="3.26.0")  # exit 2: the lint must not run
-        self.assertPasses(proc)
-        self.assertIn("NOTICE: vale 3.26.0 is older than 3.30.0", proc.stderr)
-        self.assertErrors(self._with_fake_vale(r, "exit 0", env={"CI": "1"}, version="3.26.0"), "is older than 3.30.0")
+        r.stage("a.md", "fine\n")
+        # Older, and newer: a newer Vale passes text that CI then flags.
+        for version, ci in (("3.4.0", ""), ("3.32.0", ""), ("4.0.0", ""), ("3.30.1", ""), ("3.32.0", "1")):
+            with self.subTest(version=version, ci=ci):
+                answer = 'echo "vale version %s"' % version
+                self.assertErrors(self._with_fake_vale(r, "exit 0", env={"CI": ci}, answer=answer),
+                                  "vale 3.30.0 is required, found %s" % version)
 
     def test_an_unreadable_version_is_an_error_even_with_contributing(self):
         r = self._contributing_repo()
@@ -158,16 +187,14 @@ class ValeTests(Base):
                                   "vale would not report its version")
 
     def test_a_version_timeout_is_an_error(self):
-        with mock.patch.object(vale.subprocess, "run", side_effect=subprocess.TimeoutExpired("vale", 1)):
+        with mock.patch.object(tools.subprocess, "run", side_effect=subprocess.TimeoutExpired("vale", 1)):
             with self.assertRaisesRegex(CheckError, "would not report its version"):
-                vale._version("/no/such/vale")
+                tools._probe("/no/such/vale", tools.TOOLS["vale"])
 
-    def test_the_same_or_a_newer_vale_passes(self):
+    def test_the_pinned_version_passes(self):
         r = vale_repo(self)
         r.stage("a.md", "fine\n")
-        for version in ("3.30.0", "3.100.0", "4.0.0"):  # 3.100.0 sorts before 3.30.0 as text
-            with self.subTest(version=version):
-                self.assertPasses(self._with_fake_vale(r, "exit 0", version=version))
+        self.assertPasses(self._with_fake_vale(r, "exit 0"))
 
     def test_a_skipped_rule_warning_is_an_error(self):
         r = vale_repo(self)

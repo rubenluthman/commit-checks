@@ -5,14 +5,9 @@ import unittest
 
 from support import PKG
 
-from commit_checks import engine, tools, vale
+from commit_checks import engine, tools
 
 WORKFLOWS = ("templates/workflows/commit-checks.yml", ".github/workflows/ci.yml")
-# Each pattern captures a version: the step name, the release tag in the URL and the archive file name.
-PATTERNS = {
-    "Vale": (vale.VALE_VERSION, (r"name: Install Vale (\S+)", r"/vale/releases/download/v([^/]+)/",
-                                 r"/vale_([0-9][^_]*)_")),
-}
 
 
 class VersionTests(unittest.TestCase):
@@ -27,14 +22,13 @@ class VersionTests(unittest.TestCase):
     def test_the_engine_and_the_tools_table_name_one_version(self):
         self.assertEqual(engine.BETTERLEAKS_VERSION, tools.TOOLS["betterleaks"]["version"])
 
-    def test_every_workflow_installs_the_versions_the_checks_expect(self):
+    def test_no_workflow_installs_vale_itself(self):
         for path in WORKFLOWS:
             with open(os.path.join(PKG, path), encoding="utf-8") as fh:
                 text = fh.read()
-            for tool, (want, patterns) in PATTERNS.items():
-                for pattern in patterns:
-                    with self.subTest(path=path, tool=tool, pattern=pattern):
-                        self.assertEqual(set(re.findall(pattern, text)), {want})
+            with self.subTest(path=path):
+                self.assertNotIn("/vale/releases", text)  # install-tools holds the one pin
+                self.assertNotIn("vale_", text)
 
     def test_ci_tests_the_fallback_the_named_python_and_the_next_pre_release(self):
         with open(os.path.join(PKG, ".github/workflows/ci.yml"), encoding="utf-8") as fh:

@@ -8,22 +8,30 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 from typing import Callable, Dict, Optional
 
+from . import gitutil
 from .errors import CheckError
 
 BETTERLEAKS_VERSION = "2.0.3"
+VALE_VERSION = "3.30.0"
 _URL = "https://github.com/betterleaks/betterleaks/releases/download/v{v}/betterleaks_{v}_{platform}.tar.gz"
-# name -> {version, member, platforms: {platform: SHA-256 of the tarball}}; the hashes match the release's checksums.txt.
+_VALE_URL = "https://github.com/vale-cli/vale/releases/download/v{v}/vale_{v}_{platform}.tar.gz"
+# name -> {version, member, url, version_args, answer, platforms: {platform: SHA-256 of the tarball}, names}. The hashes
+# match the release's published digests. `answer` matches what `version_args` prints, with the version as `v`; `names` holds
+# the release's own platform names where they differ.
 TOOLS: Dict[str, dict] = {
     "betterleaks": {
         "version": BETTERLEAKS_VERSION,
         "member": "betterleaks",
         "url": _URL,
+        "version_args": ["version"],
+        "answer": r"v?(?P<v>\S+)",
         "platforms": {
             "darwin_arm64": "66b4ee570aeb0a8183503c89f39c5f619a526756ddc07ceaf67e7903754b7fce",
             "darwin_x64": "3a6dd8b2ccef0d6afedb5cffa32b5fcdafd19dda249f4df6a7366ab3f3c364a4",
@@ -31,8 +39,25 @@ TOOLS: Dict[str, dict] = {
             "linux_arm64": "8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927",
         },
     },
+    "vale": {
+        "version": VALE_VERSION,
+        "member": "vale",
+        "url": _VALE_URL,
+        "version_args": ["--version"],
+        "answer": r"vale version (?P<v>\d+\.\d+\.\d+)",
+        "names": {"darwin_arm64": "macOS_arm64", "darwin_x64": "macOS_64-bit", "linux_x64": "Linux_64-bit",
+                  "linux_arm64": "Linux_arm64"},
+        "platforms": {
+            "darwin_arm64": "c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc",
+            "darwin_x64": "8e2f00a4b64a211b47ec97303c15cea6ded191d83baf3d548782194fbc4523fa",
+            "linux_x64": "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819",
+            "linux_arm64": "0ca729cfa7bf51f92033c7524a1c8ec9dfe8f6636935de0dc87d8a77ff5b0584",
+        },
+    },
 }
 FETCH_TIMEOUT = 300
+VERSION_TIMEOUT = 30
+_version_ok = set()
 
 
 def tools_dir() -> str:
@@ -42,6 +67,18 @@ def tools_dir() -> str:
 def tool_path(name: str) -> str:
     spec = TOOLS[name]
     return os.path.join(tools_dir(), name, spec["version"], spec["member"])
+
+
+def install_command(root: Optional[str] = None) -> str:
+    """The command that installs the tools, as it runs from the repository root."""
+    if root is None:
+        try:
+            root = gitutil.toplevel(os.getcwd())
+        except CheckError:
+            root = os.getcwd()
+    if os.path.isfile(os.path.join(root, "scripts", "commit-checks")):
+        return "scripts/commit-checks install-tools"
+    return "python3 -B -m commit_checks install-tools"
 
 
 def current_platform() -> str:
@@ -71,12 +108,39 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def _reports_version(path: str, want: str) -> bool:
+def _probe(path: str, spec: dict) -> str:
+    """The version the binary reports; CheckError when it cannot say."""
+    name = spec["member"]
     try:
-        proc = subprocess.run([path, "version"], capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.run([path] + spec["version_args"], capture_output=True, timeout=VERSION_TIMEOUT, env=gitutil.clean_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CheckError("%s would not report its version: %s" % (name, exc))
+    found = proc.stdout.decode("utf-8", "replace").strip()
+    match = re.fullmatch(spec["answer"], found)
+    if proc.returncode != 0 or not match:
+        raise CheckError("%s would not report its version (exit %d): %r" % (name, proc.returncode, found[:40]))
+    return match.group("v")
+
+
+def _reports_version(path: str, spec: dict) -> bool:
+    try:
+        return _probe(path, spec) == spec["version"]
+    except CheckError:
         return False
-    return proc.returncode == 0 and proc.stdout.decode("utf-8", "replace").strip().lstrip("v") == want
+
+
+def require(name: str, root: Optional[str] = None) -> str:
+    """The path of the pinned tool, or CheckError naming the command that installs it (run at `root`)."""
+    spec = TOOLS[name]
+    path = tool_path(name)
+    if not os.path.isfile(path):
+        raise CheckError("%s %s is not installed at %s; run %s" % (name, spec["version"], path, install_command(root)))
+    if path not in _version_ok:
+        found = _probe(path, spec)
+        if found != spec["version"]:  # a damaged or hand-replaced binary; install-tools replaces it
+            raise CheckError("%s %s is required, found %s; run %s" % (name, spec["version"], found[:40], install_command(root)))
+        _version_ok.add(path)
+    return path
 
 
 def install(name: str, fetch: Optional[Callable[[str, str], None]] = None, plat: Optional[str] = None) -> str:
@@ -89,9 +153,9 @@ def install(name: str, fetch: Optional[Callable[[str, str], None]] = None, plat:
     if want_hash is None:
         raise CheckError("no pinned %s build for %s" % (name, plat))
     target = tool_path(name)
-    if os.path.isfile(target) and _reports_version(target, spec["version"]):
+    if os.path.isfile(target) and _reports_version(target, spec):
         return "%s %s is already installed: %s" % (name, spec["version"], target)
-    url = spec["url"].format(v=spec["version"], platform=plat)
+    url = spec["url"].format(v=spec["version"], platform=spec.get("names", {}).get(plat, plat))
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="commit-checks-tool-") as tmp:
         archive = os.path.join(tmp, "tool.tar.gz")
@@ -100,7 +164,7 @@ def install(name: str, fetch: Optional[Callable[[str, str], None]] = None, plat:
             raise CheckError("download wrote no file: %s" % url)
         if _sha256(archive) != want_hash:
             raise CheckError("%s: the download does not match the pinned SHA-256 (%s)" % (name, url))
-        fd, staged = tempfile.mkstemp(prefix=".betterleaks-", dir=os.path.dirname(target))  # unique: installs may race
+        fd, staged = tempfile.mkstemp(prefix=".%s-" % name, dir=os.path.dirname(target))  # unique: installs may race
         os.close(fd)
         try:
             try:
@@ -115,7 +179,7 @@ def install(name: str, fetch: Optional[Callable[[str, str], None]] = None, plat:
             except (tarfile.TarError, OSError) as exc:
                 raise CheckError("%s: cannot unpack the archive: %s" % (name, exc))
             os.chmod(staged, 0o755)
-            if not _reports_version(staged, spec["version"]):
+            if not _reports_version(staged, spec):
                 raise CheckError("%s: the downloaded binary does not report version %s" % (name, spec["version"]))
             os.replace(staged, target)
         finally:

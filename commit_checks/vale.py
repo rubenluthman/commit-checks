@@ -8,42 +8,25 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-import shutil
 import subprocess
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
-from . import gitutil
+from . import gitutil, tools
 from .errors import CheckError, Finding
 
 LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):\d+:(?P<rule>[^:]+):(?P<msg>.*)$")
-VALE_VERSION = "3.30.0"  # the oldest release accepted; the workflows install exactly this one
-VERSION_LINE = re.compile(r"vale version (\d+)\.(\d+)\.(\d+)")
+VALE_VERSION = tools.VALE_VERSION  # the one release run: the binary `install-tools` put in the tools folder
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 GRAMMAR_NOTICE = re.compile(r'^W101 grammar "[^"]+" is not installed')
 STYLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "styles")
 DEFAULT_CONFIG = os.path.join(STYLES, "default.ini")  # for a repository with no .vale.ini
 STYLES_PATH_LINE = re.compile(r"^[ \t]*StylesPath[ \t]*=[ \t]*(?P<path>[^\r\n]*?)[ \t]*$", re.M)
-_versions = {}
 
 
 def _timeout() -> int:
     from .engine import timeout_seconds
     return timeout_seconds()
-
-
-def _version(exe: str) -> Tuple[int, ...]:
-    if exe not in _versions:
-        try:
-            proc = subprocess.run([exe, "--version"], capture_output=True, timeout=_timeout(), env=gitutil.clean_env())
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise CheckError("vale would not report its version: %s" % exc)
-        found = proc.stdout.decode("utf-8", "replace").strip()
-        match = VERSION_LINE.fullmatch(found)
-        if proc.returncode != 0 or not match:
-            raise CheckError("vale would not report its version (exit %d): %r" % (proc.returncode, found[:40]))
-        _versions[exe] = tuple(int(n) for n in match.groups())
-    return _versions[exe]
 
 
 def _refuse_warnings(stderr: bytes) -> None:
@@ -87,19 +70,11 @@ def check_vale(ctx) -> List[Finding]:
              and os.path.isfile(os.path.join(ctx.root, p))]
     if not files:
         return []
-    exe = shutil.which("vale")
-    if not exe:
-        if "CONTRIBUTING.md" in tracked and not os.environ.get("CI"):
-            sys.stderr.write("NOTICE: vale is not installed: skipping the house style check, which CI runs (brew install vale)\n")
-            return []
-        raise CheckError("vale is not installed (brew install vale)")
-    found = _version(exe)
-    if found < tuple(int(n) for n in VALE_VERSION.split(".")):
-        old = "vale %s is older than %s" % (".".join(str(n) for n in found), VALE_VERSION)
-        if "CONTRIBUTING.md" in tracked and not os.environ.get("CI"):
-            sys.stderr.write("NOTICE: %s: skipping the house style check, which CI runs (brew upgrade vale)\n" % old)
-            return []
-        raise CheckError("%s (brew upgrade vale)" % old)
+    if not os.path.isfile(tools.tool_path("vale")) and "CONTRIBUTING.md" in tracked and not os.environ.get("CI"):
+        sys.stderr.write("NOTICE: vale is not installed: skipping the house style check, which CI runs (%s)\n"
+                         % tools.install_command(ctx.root))
+        return []
+    exe = tools.require("vale", ctx.root)  # never one on PATH: a newer one passes text that CI then flags
     ini = os.path.join(ctx.root, ".vale.ini")
     command = [exe, "--output=line"]
     if os.path.isfile(ini):

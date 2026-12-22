@@ -21,7 +21,6 @@ LEAKS_EXIT = 2
 DEFAULT_TIMEOUT = 600
 LEAKS_LINE = re.compile(r"^(?:\S+ )?WRN leaks found: \d+$")  # e.g. "11:38AM WRN leaks found: 1"
 GIT_DIFF = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
-_version_ok = {}
 
 
 def timeout_seconds() -> int:
@@ -36,19 +35,7 @@ def timeout_seconds() -> int:
 
 
 def find_betterleaks() -> str:
-    exe = tools.tool_path("betterleaks")
-    if not os.path.isfile(exe):
-        raise CheckError("betterleaks %s is not installed at %s; run scripts/commit-checks install-tools" % (BETTERLEAKS_VERSION, exe))
-    if exe not in _version_ok:
-        try:
-            proc = subprocess.run([exe, "version"], capture_output=True, timeout=30, env=gitutil.clean_env())
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise CheckError("betterleaks would not report its version: %s" % exc)
-        found = proc.stdout.decode("utf-8", "replace").strip().lstrip("v")
-        if proc.returncode != 0 or found != BETTERLEAKS_VERSION:
-            raise CheckError("betterleaks %s is required, found %r" % (BETTERLEAKS_VERSION, found[:40]))
-        _version_ok[exe] = True
-    return exe
+    return tools.require("betterleaks")
 
 
 def _read_report(path: str) -> List[dict]:
