@@ -161,6 +161,7 @@ def _run(argv: List[str]) -> int:
         stdin_text = sys.stdin.read()
         refs = _pushed_refs(stdin_text)
         ctx = checks.Context(root, conf, "range")
+        ctx.pushed = [ref for ref, _sha in refs]
         if refs:  # a push that only deletes starts no CI run
             findings += checks.CHECKS["ci-secret"](ctx)
         findings += release.check_pushed_tags(ctx, refs)

@@ -3,6 +3,9 @@
 A public or going-public repository whose workflow reads the secret fails every CI run without it, and
 misses newly listed names with an old one. `gh` is asked once per state of the list: a pass records the
 repository and the list's SHA-256 under the git directory, and the same pair needs no call.
+
+A push that updates only branches other than the default one is not checked, so a machine that may not read the
+repository's secrets can still push work branches. Every check of the pushed commits themselves still runs.
 """
 from __future__ import annotations
 
@@ -20,6 +23,9 @@ from .errors import CheckError, Finding
 
 SECRET = names.ENV_CONTENT
 GH_TIMEOUT = 30
+LS_REMOTE_TIMEOUT = 30
+HEADS = "refs/heads/"
+USUAL_DEFAULTS = (HEADS + "main", HEADS + "master")
 GITHUB_HOST = re.compile(r"^(?:[a-z+]+://)?(?:[^/@]*@)?(?:ssh\.|www\.)?github\.com[:/]", re.I)
 GITHUB_URL = re.compile(
     r"^(?:(?:https?|git)://(?:[^/@]*@)?(?:www\.)?github\.com/|ssh://(?:[^/@]*@)?(?:ssh\.)?github\.com(?::\d+)?/|"
@@ -42,6 +48,24 @@ def _repository(root: str) -> Optional[str]:
 def _workflow_reads_secret(root: str) -> bool:
     proc = gitutil.run(["grep", "--cached", "-q", "-F", "-e", "secrets." + SECRET, "--", ".github/workflows"], root, ok=(0, 1))
     return proc.returncode == 0
+
+
+def _default_branch(root: str) -> Optional[str]:
+    """The full ref of origin's default branch, asked of origin itself; None when it does not say."""
+    try:
+        proc = gitutil.run(["ls-remote", "--symref", "origin", "HEAD"], root, timeout=LS_REMOTE_TIMEOUT)
+    except CheckError:
+        return None  # not a pass: without an answer the push is checked
+    found = re.findall(r"^ref: (refs/heads/\S+)\tHEAD$", proc.stdout.decode("utf-8", "replace"), re.M)
+    return found[0] if len(found) == 1 else None
+
+
+def _only_work_branches(root: str, refs: Optional[List[str]]) -> bool:
+    """Whether the push updates nothing but branches other than the default one. Any doubt answers False."""
+    if not refs or any(not ref.startswith(HEADS) or ref in USUAL_DEFAULTS for ref in refs):
+        return False
+    default = _default_branch(root)
+    return default is not None and default not in refs
 
 
 def _secrets(repository: str) -> dict:
@@ -79,7 +103,7 @@ def check(ctx) -> List[Finding]:
     if not ctx.settings.strict or not _workflow_reads_secret(root):
         return []
     repository = _repository(root)
-    if repository is None:
+    if repository is None or _only_work_branches(root, ctx.pushed):
         return []
     path = names.list_path()
     try:

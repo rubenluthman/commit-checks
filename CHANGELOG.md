@@ -2,6 +2,8 @@
 
 ## [0.13.1] - Unreleased
 
+- `pre-push` checks the [private-names secret](docs/checks.md#the-ci-secret-is-checked-before-a-push) only when the push updates the default branch or a tag, so a machine that may not read the repository's secrets can push a work branch. The pushed commits are scanned as before.
+
 ## [0.13.0] - 2026-12-22
 
 - A repository's own commands in `pre-commit` and `pre-push` run without Git's variables, so a test that makes a scratch repository there no longer changes the repository being committed to. `roll-out` updates each hook whose part above the marker is unchanged; otherwise copy it by hand. See [the variables](docs/checks.md#your-own-commands-run-without-gits-variables).

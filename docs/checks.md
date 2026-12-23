@@ -62,11 +62,14 @@ A public repository fails every CI run of the `private-names` check without its 
 
 - the repository is `public` or `going-public`;
 - a tracked file in `.github/workflows/` holds `secrets.COMMIT_CHECKS_PRIVATE_NAMES`;
-- `origin` is on github.com.
+- `origin` is on github.com;
+- the push updates the default branch or a tag.
 
 It asks `gh secret list` and refuses the push when the secret is missing, or was last set before the local list file last changed. The refusal gives the `gh secret set` command. When `gh` is missing, signed out or offline, or its answer cannot be read, the push stops with an error.
 
 A pass records the repository's name and the list's SHA-256 under the git directory, and the same pair needs no call. So one call follows each change to the list, and a secret deleted on GitHub after a pass is noticed only after the next change, or by CI.
+
+A push of other branches alone skips this check and no other: every pushed commit is still scanned. So a machine that may not read the repository's secrets, such as a cloud session, can push a work branch. `origin` is asked which branch is the default, and when it does not say, the push is checked. A pull request from such a branch does start CI, so a missing or old secret shows there.
 
 It reads repository secrets only, so a secret held by an organization or an environment reads as missing. It does not see a workflow that gets the secret through `secrets: inherit` or `secrets['…']`, or an `origin` written with an SSH host alias.
 

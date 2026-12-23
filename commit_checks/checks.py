@@ -40,6 +40,7 @@ class Context:
         self.commits = commits or []
         self._text: Optional[List[Finding]] = None
         self.archives: List[str] = []
+        self.pushed: Optional[List[str]] = None  # pre-push: the remote refs the push updates
 
     def private_names(self) -> List[str]:
         """The private-names rule applies only to public and going-public repositories."""

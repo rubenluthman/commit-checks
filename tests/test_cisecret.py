@@ -103,6 +103,56 @@ class CiSecretTests(Base):
         tag = r.git("rev-parse", "v1.0.0").stdout.strip()
         self.assertBlocks(self.push(r, stdin="refs/tags/v1.0.0 %s refs/tags/v1.0.0 %s\n" % (tag, ZERO)), "FAIL ci-secret")
 
+    def origin_head(self, body):
+        """A `git` that answers `ls-remote` with `body` and hands every other command to the real one."""
+        script = os.path.join(self.bin, "git")
+        with open(script, "w") as fh:
+            fh.write('#!/bin/sh\nif [ "$1" = ls-remote ]; then\n  echo "$@" >> "%s/asked"\n  %s\n  exit\nfi\nexec "%s" "$@"\n'
+                     % (self.bin, body, shutil.which("git")))
+        os.chmod(script, 0o755)
+
+    def default_is(self, branch):
+        self.origin_head("printf 'ref: refs/heads/%s\\tHEAD\\n%s\\tHEAD\\n'" % (branch, "a" * 40))
+
+    def lines(self, r, *refs):
+        return "".join("refs/heads/x %s %s %s\n" % (r.tip, ref, ZERO) for ref in refs)
+
+    def test_a_work_branch_push_needs_no_secret(self):
+        r = self.proj()
+        self.gh("exit 4")
+        self.default_is("main")
+        self.assertPasses(self.push(r, stdin=self.lines(r, "refs/heads/work")))
+        self.assertPasses(self.push(r, stdin=self.lines(r, "refs/heads/work", "refs/heads/main-2")))
+        self.assertEqual(self.calls(), [])
+        with open(os.path.join(self.bin, "asked")) as fh:
+            self.assertEqual(fh.read().splitlines(), ["ls-remote --symref origin HEAD"] * 2)
+
+    def test_a_work_branch_push_is_still_scanned(self):
+        r = self.proj()
+        self.default_is("main")
+        for name, text in (("private-names", "zebra" + "foo\n"), ("emails", "someone@gmail" + ".com\n")):
+            with self.subTest(name=name):
+                r.stage("b.txt", text)
+                r.tip = r.commit("feat: change b")
+                self.assertBlocks(self.push(r, stdin=self.lines(r, "refs/heads/work")), "FAIL " + name)
+
+    def test_a_push_with_the_default_branch_or_a_tag_is_checked(self):
+        r = self.proj()
+        self.answer(None)
+        self.default_is("trunk")
+        for refs in (["refs/heads/trunk"], ["refs/heads/work", "refs/heads/trunk"], ["refs/heads/main"], ["refs/heads/work", "refs/heads/master"],
+                     ["refs/heads/work", "refs/tags/note"], ["refs/notes/x"]):
+            with self.subTest(refs=refs):
+                self.assertBlocks(self.push(r, stdin=self.lines(r, *refs)), "FAIL ci-secret")
+
+    def test_an_unknown_default_branch_is_checked(self):
+        r = self.proj()
+        self.answer(None)
+        for name, body in (("fails", "exit 128"), ("silent", ":"), ("no-symref", "printf '%s\\tHEAD\\n'" % ("a" * 40))):
+            with self.subTest(name=name):
+                self.origin_head(body)
+                self.assertBlocks(self.push(r, stdin=self.lines(r, "refs/heads/work")), "FAIL ci-secret")
+
     def test_no_second_call_until_the_list_or_the_repository_changes(self):
         r = self.proj()
         self.assertPasses(self.push(r))
