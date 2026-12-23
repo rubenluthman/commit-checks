@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.15.0] - Unreleased
+
 ## [0.14.0] - 2026-12-23
 
 - New check: `roadmap-watch` refuses an item under `## Waiting` in the root `ROADMAP.md` that does not [name its watch](docs/checks.md#a-waiting-roadmap-item-names-its-watch), so add `Watch: …` to each before moving to this release.
