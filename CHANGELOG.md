@@ -2,6 +2,8 @@
 
 ## [0.15.0] - Unreleased
 
+- `pre-push` says when the [last finished CI run](docs/checks.md#a-push-says-when-the-last-ci-run-failed) of the default branch failed, with its address. It never refuses the push.
+
 ## [0.14.0] - 2026-12-23
 
 - New check: `roadmap-watch` refuses an item under `## Waiting` in the root `ROADMAP.md` that does not [name its watch](docs/checks.md#a-waiting-roadmap-item-names-its-watch), so add `Watch: …` to each before moving to this release.

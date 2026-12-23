@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from . import changes, checks, decisions, gitutil, pinreport, release, releasecmd, rollout, settings, testgate, tools
+from . import changes, checks, decisions, gitutil, lastrun, pinreport, release, releasecmd, rollout, settings, testgate, tools
 from .errors import CheckError, Finding
 
 USAGE = """usage: commit-checks MODE
@@ -14,7 +14,8 @@ USAGE = """usage: commit-checks MODE
   commit-msg FILE       scan a commit message (the commit-msg hook)
   pre-push              scan every pushed commit that no remote has yet (the pre-push hook; reads refs on stdin);
                         with a `test` setting, also require the pushed tree to have passed it (see `passed record`);
-                        in a public repository whose workflow reads the private-names secret, require that secret
+                        in a public repository whose workflow reads the private-names secret, require that secret;
+                        a push to the default branch says when that branch's last finished CI run on GitHub failed
   verify                scan an exact copy of the staged snapshot, and check the repository set-up
   ci                    verify, for CI; scans COMMIT_CHECKS_RANGE too when set
   scan-archive FILE...  scan a release archive (tar, tgz or zip) before it is published
@@ -172,6 +173,9 @@ def _run(argv: List[str]) -> int:
         if not findings:  # the tests are the slowest step: run them only when the cheap checks passed
             for revspec in ranges:
                 findings += checks.CHECKS["test-gate"](checks.Context(root, conf, "range", revspec=revspec))
+        if refs and not findings:
+            for line in lastrun.notices(root, [ref for ref, _sha in refs]):
+                sys.stderr.write(line + "\n")
     elif mode in ("verify", "ci"):
         findings = checks.run_mode(mode, checks.Context(root, conf, "snapshot"))
         revspec = os.environ.get("COMMIT_CHECKS_RANGE", "") if mode == "ci" else ""

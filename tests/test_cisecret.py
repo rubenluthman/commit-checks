@@ -43,9 +43,10 @@ class CiSecretTests(Base):
             fh.write(json.dumps(secrets) if raw is None else raw)
 
     def calls(self):
+        """What `gh` was asked about secrets; the notice of a failed CI run asks it for runs."""
         try:
             with open(os.path.join(self.bin, "calls")) as fh:
-                return fh.read().splitlines()
+                return [line for line in fh.read().splitlines() if not line.startswith("run list ")]
         except FileNotFoundError:
             return []
 

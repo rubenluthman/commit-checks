@@ -79,6 +79,14 @@ A push of other branches alone skips this check and no other: every pushed commi
 
 It reads repository secrets only, so a secret held by an organization or an environment reads as missing. It does not see a workflow that gets the secret through `secrets: inherit` or `secrets['…']`, or an `origin` written with an SSH host alias.
 
+## A push says when the last CI run failed
+
+A failed run on the default branch is easy to miss, and the next push then lands on it unseen. So when a push that passed its checks updates the default branch of a repository on github.com with a tracked file in `.github/workflows/`, `pre-push` asks `gh run list` for the last finished run of each workflow there, and prints one line for each that failed:
+
+`NOTICE: the last finished CI run of ci on main failed: https://github.com/owner/name/actions/runs/1`
+
+It never refuses the push, because the push may be the fix. It prints nothing when `gh` is missing, signed out or offline, or takes over 10 seconds, so no notice is not proof of a passing run. Cancelled and skipped runs are passed over, and so are pull request runs, because GitHub also lists those from a fork's branch of the same name. The default branch is the one the clone recorded as `origin/HEAD`, else `main` or `master`.
+
 ## Your own commands run without Git's variables
 
 Git sets `GIT_DIR` and `GIT_INDEX_FILE` for a hook, so a command there that makes a scratch repository would work on the repository you are committing to. In `pre-commit` and `pre-push`, the lines above `# --- repository checks ---` therefore unset every variable `git rev-parse --local-env-vars` lists, after the shared checks have run. `pre-commit` first saves the index of the commit in progress, so `commit-checks verify` run from your own command still reads the files being committed, also for `git commit -- <files>`. Any other repository ignores the saved index. A `git` command of your own reads the repository's usual index: after `git commit -- <files>`, `git diff --cached` lists what is staged, not what is committed. `commit-msg` keeps Git's variables, so run no tests there.
