@@ -409,3 +409,31 @@ def check_agents_shape(ctx) -> List[Finding]:
             continue
         add(number, "extra section \"%s\": fold it into Commands or Rules, or, if it is for a job only this repository has, allow the rule agents-section:%s with a reason" % (name, name), "agents-section:" + name)
     return [f for f in out if not ctx.allowed(f)]
+
+
+# ---------------------------------------------------------------- waiting roadmap items
+
+ROADMAP = "ROADMAP.md"
+WAITING_HEADING = re.compile(r"^## Waiting\b")
+SECTION_HEADING = re.compile(r"^##? ")
+TOP_ITEM = re.compile(r"^[-*+] ")
+WATCH = re.compile(r"\bWatch: +\S")
+
+
+def check_roadmap_watch(ctx) -> List[Finding]:
+    """Every top-level item under `## Waiting` in the root ROADMAP.md says who notices when its wait is over."""
+    if ROADMAP not in gitutil.index_paths(ctx.root):
+        return []
+    items: List[Tuple[int, List[str]]] = []  # each item's first line number, and its lines
+    waiting = in_item = False
+    for number, text in _outside_code(_index_lines(ctx.root, ROADMAP)):
+        if SECTION_HEADING.match(text):
+            waiting, in_item = bool(WAITING_HEADING.match(text)), False
+        elif waiting and TOP_ITEM.match(text):
+            items.append((number, [text]))
+            in_item = True
+        elif in_item:
+            items[-1][1].append(text)
+    message = "a waiting item must name what notices that its wait is over, as \"Watch: <a scheduled task, a test or a dated review>\", or nobody returns to it"
+    out = [Finding("roadmap-watch", ROADMAP, number, message, "roadmap-watch") for number, lines in items if not any(WATCH.search(l) for l in lines)]
+    return [f for f in out if not ctx.allowed(f)]

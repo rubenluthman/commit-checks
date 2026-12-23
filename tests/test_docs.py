@@ -440,6 +440,69 @@ class AgentsShapeTests(Base):
         self.assertPasses(self.agents(text, [self.entry("agents-shape")]).run("verify"))
 
 
+GOOD_ROADMAP = "# Roadmap\n\n## Active\n\n- Build a thing.\n\n## Waiting\n\n- One item. Watch: the weekly task.\n- Another\n  item.\n  - Detail. Watch: the test for it.\n\n## Icebox\n\n- An idea.\n"
+
+
+class RoadmapWatchTests(Base):
+    CHECK = "roadmap-watch"
+
+    def blocked(self, r, text, *lines):
+        r.stage("ROADMAP.md", text)
+        proc = r.run("pre-commit")
+        self.assertBlocks(proc, "FAIL roadmap-watch: ROADMAP.md:")
+        for line in lines:
+            self.assertIn("ROADMAP.md:%d (a waiting item must name" % line, proc.stderr)
+        self.assertIn("\n%d finding(s)" % len(lines), proc.stderr)
+
+    def test_an_item_without_a_watch_fails(self):
+        def swap(old, new):
+            self.assertIn(old, GOOD_ROADMAP)
+            return GOOD_ROADMAP.replace(old, new, 1)
+        cases = {
+            "first": (swap(" Watch: the weekly task.", ""), 9),
+            "second": (swap(" Watch: the test for it.", ""), 10),
+            "both": (swap(" Watch: the weekly task.", "").replace(" Watch: the test for it.", ""), 9, 10),
+            "empty": (swap("Watch: the weekly task.", "Watch:"), 9),
+            "other-words": (swap("Watch: the weekly task.", "The weekly task watches it."), 9),
+            "in-a-fence": (swap(" Watch: the weekly task.", "\n  ```\n  Watch: the weekly task.\n  ```"), 9),
+            "longer-heading": (swap("## Waiting", "## Waiting for others").replace(" Watch: the weekly task.", ""), 9),
+            "star-bullet": (swap("- One item. Watch: the weekly task.", "* One item."), 9),
+        }
+        r = self.repo()
+        for name, (text, *lines) in cases.items():
+            with self.subTest(name=name):
+                self.blocked(r, text, *lines)
+        self.assertBlocks(r.run("verify"), "FAIL roadmap-watch")  # the other mode runs the same function
+
+    def test_good_forms_pass(self):
+        cases = {
+            "plain": GOOD_ROADMAP,
+            "crlf": GOOD_ROADMAP.replace("\n", "\r\n"),
+            "no-waiting": "# Roadmap\n\n## Active\n\n- Build a thing.\n",
+            "waiting-is-empty": "# Roadmap\n\n## Waiting\n\n## Icebox\n\n- An idea.\n",
+        }
+        r = self.repo()
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                r.stage("ROADMAP.md", text)
+                self.assertPasses(r.run("pre-commit"))
+        self.assertPasses(r.run("verify"))
+
+    def test_only_the_staged_root_file_counts(self):
+        bad = GOOD_ROADMAP.replace(" Watch: the weekly task.", "")
+        r = self.repo()
+        r.stage("docs/ROADMAP.md", bad)
+        self.assertPasses(r.run("verify"))
+        r.stage("ROADMAP.md", bad)
+        r.write("ROADMAP.md", GOOD_ROADMAP)
+        self.assertBlocks(r.run("verify"), "FAIL roadmap-watch")
+
+    def test_an_allow_entry_silences_it(self):
+        r = self.repo(settings_extra={"allow": [{"rule": "roadmap-watch", "path": "ROADMAP.md", "reason": "keeps its own form"}]})
+        r.stage("ROADMAP.md", GOOD_ROADMAP.replace(" Watch: the weekly task.", ""))
+        self.assertPasses(r.run("verify"))
+
+
 def decision_row(n):
     return "| [%03d](%03d-decision-%d.md) | Decision %d | Active |" % (n, n, n, n)
 

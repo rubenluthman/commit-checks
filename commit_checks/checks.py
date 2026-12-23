@@ -284,6 +284,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "adr-cites": lambda ctx: docs.check_adr_cites(ctx),
     "readme-shape": lambda ctx: docs.check_readme_shape(ctx),
     "agents-shape": lambda ctx: docs.check_agents_shape(ctx),
+    "roadmap-watch": lambda ctx: docs.check_roadmap_watch(ctx),
     "versions": lambda ctx: release.check_versions(ctx),
     "release-tags": lambda ctx: release.check_release_tags(ctx),
     "conventional-commits": lambda ctx: release.check_conventional_commits(ctx),
@@ -306,15 +307,15 @@ TEXT = ["secrets", "home-paths", "emails", "private-names"]
 MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],
-    "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "readme-shape", "agents-shape", "versions",
+    "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "readme-shape", "agents-shape", "roadmap-watch", "versions",
                   "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain", "verify-script", "npm-installed"],
     "commit-msg": TEXT + ["conventional-commits"],
     "pre-push": TEXT + ["author-emails", "conventional-commits"],
     "verify": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "hooks-installed", "loader-current", "links",
-                      "adr-format", "adr-cites", "readme-shape", "agents-shape", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
+                      "adr-format", "adr-cites", "readme-shape", "agents-shape", "roadmap-watch", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                       "binary-media", "dashes-plain", "verify-script", "npm-installed"],
     "ci": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "loader-current", "visibility", "links",
-                  "adr-format", "adr-cites", "readme-shape", "agents-shape", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
+                  "adr-format", "adr-cites", "readme-shape", "agents-shape", "roadmap-watch", "versions", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                   "dashes-plain", "verify-script", "npm-installed"],
 }
 

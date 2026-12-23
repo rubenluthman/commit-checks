@@ -2,6 +2,8 @@
 
 ## [0.14.0] - Unreleased
 
+- New check: `roadmap-watch` refuses an item under `## Waiting` in the root `ROADMAP.md` that does not [name its watch](docs/checks.md#a-waiting-roadmap-item-names-its-watch), so add `Watch: …` to each before moving to this release.
+
 ## [0.13.1] - 2026-12-23
 
 - `pre-push` checks the [private-names secret](docs/checks.md#the-ci-secret-is-checked-before-a-push) only when the push updates the default branch or a tag, so a machine that may not read the repository's secrets can push a work branch. The pushed commits are scanned as before.

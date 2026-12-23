@@ -56,6 +56,12 @@ The `agents-shape` check reads the staged root `AGENTS.md` on commit, in `verify
 
 Any other `##` section is a finding of its own with the rule `agents-section:<name>`. A repository that has a job of its own allows that section by name, with a reason; see [Allowing a finding](settings.md#allowing-a-finding). Headings inside code fences do not count. One shape makes a copied or stray section fail a commit instead of drifting until a review finds it.
 
+## A waiting roadmap item names its watch
+
+The `roadmap-watch` check reads the staged root `ROADMAP.md` on commit, in `verify` and in CI. A repository without one, or without a section whose heading starts with `## Waiting`, is not checked. It fails for each top-level item in that section that does not hold `Watch: ` followed by what notices that the wait is over: a scheduled task, a test, a dated review. The words may stand anywhere in the item, its sub-items included, but not in a code fence.
+
+A step that waits for something outside the project is forgotten unless something looks for that event. The check sees that a watch is named, not that it exists.
+
 ## The CI secret is checked before a push
 
 A public repository fails every CI run of the `private-names` check without its `COMMIT_CHECKS_PRIVATE_NAMES` secret, and an old secret misses newly listed names, or still refuses a name that has left the list. So `pre-push` checks the secret before it scans, when all of these hold:
