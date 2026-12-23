@@ -187,12 +187,22 @@ class RollOutBase(Base):
         write(path, json.dumps(data))
         return path
 
+    def listed(self, list_path):
+        if not list_path:
+            return [c["name"] for c in self.consumers]
+        try:
+            return [c["name"] for c in json.loads(read(list_path))["consumers"]]
+        except (OSError, ValueError, KeyError, TypeError):  # a test of a list roll-out can't read
+            return ["any"]
+
     def roll_command(self, to, flags, list_path=None, env=None, pins=None):
         e = env_for(extra=dict({"COMMIT_CHECKS_PATH": self.pkg, "MODEL_WORKS_PATH": self.pkg}, **(env or {})))
         pins = pins if pins is not None else {"commit-checks": to}
         args = []
         for name, tag in pins.items():
             args += ["--pin", "%s=%s" % (name, tag)]
+        if "--apply" in flags and "--only" not in flags:  # which --apply needs: every repository of the list
+            flags = flags + tuple(a for n in self.listed(list_path) for a in ("--only", n))
         return [sys.executable, "-m", "commit_checks", "roll-out", "--list", list_path or self.write_list()] + args + list(flags), e
 
     def roll(self, to, *flags, list_path=None, env=None, pins=None, stdout_path=None):
@@ -378,6 +388,17 @@ class TestRollOut(RollOutBase):
         head = self.head(root)
         self.assertErrors(self.roll("v1.2.0", "--apply"), "not on the package's remote")
         self.assertUntouched(root, head)
+
+    def test_apply_without_only_is_refused_and_touches_nothing(self):
+        root = self.make_consumer("one")
+        argv, env = self.roll_command("v1.1.0", ("--apply",))
+        argv = argv[:argv.index("--only")]
+        for flags in ([], ["--push"]):
+            with self.subTest(flags=flags):
+                proc = subprocess.run(argv + flags, cwd=self.tmp, capture_output=True, text=True, env=env, timeout=300, errors="replace")
+                self.assertErrors(proc, "--apply needs --only NAME, once for each repository to edit; the list has: one")
+                self.assertEqual(git(root, "log", "--format=%s"), "chore: start")
+                self.assertEqual(git(root, "status", "--porcelain"), "")
 
     def test_tag_missing_locally_is_an_error(self):
         root = self.make_consumer("alpha")

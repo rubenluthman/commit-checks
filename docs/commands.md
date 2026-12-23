@@ -88,10 +88,10 @@ CI skips the gate (`CI` is set), because CI runs its own tests. `release` carrie
 `roll-out` moves every consumer of the shared packages to release tags. For each repository it edits the pins, runs the repository's own verification once, then commits each pin on its own. Any consumer's `scripts/commit-checks` runs it, so the loader needs no change.
 
 ```
-scripts/commit-checks roll-out --list FILE --pin NAME=vX.Y.Z|latest [--pin ...] [--only NAME ...] [--apply] [--push] [--log-dir DIR] [--approve NAME ...]
+scripts/commit-checks roll-out --list FILE --pin NAME=vX.Y.Z|latest [--pin ...] [--only NAME ... [--apply [--push]]] [--log-dir DIR] [--approve NAME ...]
 ```
 
-- Without `--apply` it only reports. `--apply` edits, verifies and commits. `--push` (only with `--apply`) also pushes.
+- Without `--apply` it only reports. `--apply` edits, verifies and commits, and needs `--only`: without it the run exits 2 and touches nothing, because it would edit every listed repository. `--push` (only with `--apply`) also pushes.
 - `--only NAME` (repeatable) limits the run to those list entries. The others are counted in one line (`N listed repositories were not selected by --only; not touched.`) and are not read, settled or edited. A name that is not in the list exits 2. A consumer uses it to pull its own pins.
 - `--pin NAME=latest` picks the newest `vX.Y.Z` tag in that package's local clone, by version and not by date, and then checks it on `origin` exactly like an explicit tag. A clone with no such tag, or a newest tag missing on `origin`, exits 2 and touches nothing.
 - Every file a pin edits is replaced, never written into: `roll-out` writes a new file with the old file's mode and moves it into place, so a script that is running keeps reading the old bytes. A pinned file that is a symlink is not followed or turned into a plain file; that pin is `BLOCKED` with the link named, and the repository is not edited. (The `npm` lock file is the exception: `npm` writes it.)

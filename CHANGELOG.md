@@ -4,6 +4,7 @@
 
 - `pre-push` says when the [last finished CI run](docs/checks.md#a-push-says-when-the-last-ci-run-failed) of the default branch failed, with its address. It never refuses the push.
 - The `vale` check runs Vale 3.33.1 instead of 3.30.0, which could miss a match: run `scripts/commit-checks install-tools` once on each machine. Text that passed can now be refused.
+- `roll-out --apply` needs `--only NAME`, once for each repository to edit. A dry run still covers the whole list.
 
 ## [0.14.0] - 2026-12-23
 

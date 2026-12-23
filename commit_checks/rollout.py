@@ -1029,7 +1029,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--pin", action="append", required=True, metavar="NAME=vX.Y.Z|latest",
                    help="package and release tag to move to, or `latest` for the newest vX.Y.Z tag in its clone; "
                         "repeat for several (%s)" % ", ".join(sorted(PIN_TYPES)))
-    p.add_argument("--only", action="append", default=[], metavar="NAME", help="act only on this listed consumer; repeat for several")
+    p.add_argument("--only", action="append", default=[], metavar="NAME", help="act only on this listed consumer; repeat for several (needed with --apply)")
     p.add_argument("--apply", action="store_true", help="edit, verify and commit (default: report only)")
     p.add_argument("--push", action="store_true", help="push each new commit to the default branch, or open a pull request for a collaborative project (needs --apply)")
     p.add_argument("--log-dir", metavar="DIR", help="where each consumer's verification output goes (default: a new temporary folder)")
@@ -1080,6 +1080,8 @@ def _main(ns: argparse.Namespace) -> int:
         raise CheckError("--push needs --apply")
     consumers = load_list(ns.list)
     names = {e["name"] for e in consumers.entries}
+    if ns.apply and not ns.only:
+        raise CheckError("--apply needs --only NAME, once for each repository to edit; the list has: " + ", ".join(sorted(names)))
     for n in ns.only:
         if n not in names:
             raise CheckError("--only names a consumer that is not listed: " + n)
