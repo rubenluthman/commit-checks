@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.13.1] - Unreleased
+
 ## [0.13.0] - 2026-12-22
 
 - A repository's own commands in `pre-commit` and `pre-push` run without Git's variables, so a test that makes a scratch repository there no longer changes the repository being committed to. `roll-out` updates each hook whose part above the marker is unchanged; otherwise copy it by hand. See [the variables](docs/checks.md#your-own-commands-run-without-gits-variables).
