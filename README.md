@@ -43,7 +43,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
 ## Requirements
 
-`git` and Python 3.9 or newer (the one that ships with macOS works; a machine can name a newer one with `git config --global commit-checks.python`, see [Settings](docs/settings.md#choosing-the-python)). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, and [Vale](https://vale.sh) 3.30.0, which the house-style check runs, come from `scripts/commit-checks install-tools`, which downloads each release archive and checks its SHA-256; neither is taken from `PATH`. Nothing else.
+`git` and Python 3.9 or newer (the one that ships with macOS works; a machine can name a newer one with `git config --global commit-checks.python`, see [Settings](docs/settings.md#choosing-the-python)). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, and [Vale](https://vale.sh) 3.33.1, which the house-style check runs, come from `scripts/commit-checks install-tools`, which downloads each release archive and checks its SHA-256; neither is taken from `PATH`. Nothing else.
 
 ## Install
 

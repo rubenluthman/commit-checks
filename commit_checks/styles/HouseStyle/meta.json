@@ -1,4 +1,4 @@
 {
   "feed": "https://github.com/rubenluthman/commit-checks/releases.atom",
-  "vale_version": ">=3.30.0"
+  "vale_version": ">=3.33.1"
 }

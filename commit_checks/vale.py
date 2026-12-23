@@ -30,7 +30,8 @@ def _timeout() -> int:
 
 
 def _refuse_warnings(stderr: bytes) -> None:
-    """Vale skips a rule it cannot run and only warns, so any warning but the grammar notice is an error."""
+    """Vale skips a rule it cannot run and only warns, so any warning but the grammar notice is an error. Vale's own
+    `--no-skip` refuses the same faults, and also a repository that lacks a grammar for one of its code blocks."""
     for row in stderr.decode("utf-8", "replace").splitlines():
         text = ANSI.sub("", row).strip()
         if text and not GRAMMAR_NOTICE.match(text):

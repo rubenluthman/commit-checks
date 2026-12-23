@@ -4,7 +4,7 @@
 
 ## Installing the scanner
 
-`install-tools` downloads the pinned betterleaks and Vale releases for this platform, checks each SHA-256, unpacks only the binary, runs its version command, and moves it to `<tools folder>/betterleaks/2.0.3/betterleaks` or `<tools folder>/vale/3.30.0/vale` in one step. Any failure leaves nothing there; an installed, correct binary is left alone. Run it once per machine and after each release that changes the pin; `scripts/install-hooks.sh` and the CI workflows run it. A scan of a large repository's full history (`history`) can use about 1 GB, so run it as one heavy job.
+`install-tools` downloads the pinned betterleaks and Vale releases for this platform, checks each SHA-256, unpacks only the binary, runs its version command, and moves it to `<tools folder>/betterleaks/2.0.3/betterleaks` or `<tools folder>/vale/3.33.1/vale` in one step. Any failure leaves nothing there; an installed, correct binary is left alone. Run it once per machine and after each release that changes the pin; `scripts/install-hooks.sh` and the CI workflows run it. A scan of a large repository's full history (`history`) can use about 1 GB, so run it as one heavy job.
 
 ## Renaming decision records
 

@@ -144,7 +144,7 @@ class ValeTests(Base):
     def test_vale_missing_is_an_error(self):
         r = vale_repo(self)
         r.stage("a.md", "fine\n")
-        self.assertErrors(self._with_fake_vale(r, None), "vale 3.30.0 is not installed")
+        self.assertErrors(self._with_fake_vale(r, None), "vale 3.33.1 is not installed")
 
     def test_vale_missing_with_contributing_is_a_notice_locally_and_an_error_in_ci(self):
         r = self._contributing_repo()
@@ -172,16 +172,16 @@ class ValeTests(Base):
         r = self._contributing_repo()
         r.stage("a.md", "fine\n")
         # Older, and newer: a newer Vale passes text that CI then flags.
-        for version, ci in (("3.4.0", ""), ("3.32.0", ""), ("4.0.0", ""), ("3.30.1", ""), ("3.32.0", "1")):
+        for version, ci in (("3.4.0", ""), ("3.32.0", ""), ("4.0.0", ""), ("3.33.2", ""), ("3.32.0", "1")):
             with self.subTest(version=version, ci=ci):
                 answer = 'echo "vale version %s"' % version
                 self.assertErrors(self._with_fake_vale(r, "exit 0", env={"CI": ci}, answer=answer),
-                                  "vale 3.30.0 is required, found %s" % version)
+                                  "vale 3.33.1 is required, found %s" % version)
 
     def test_an_unreadable_version_is_an_error_even_with_contributing(self):
         r = self._contributing_repo()
-        for answer in ("echo nonsense", "echo vale version 3.30", "echo vale version 3.30.0-rc1",
-                       "echo vale version 3.30.0; false"):
+        for answer in ("echo nonsense", "echo vale version 3.33", "echo vale version 3.33.1-rc1",
+                       "echo vale version 3.33.1; false"):
             with self.subTest(answer=answer):
                 self.assertErrors(self._with_fake_vale(r, "exit 0", env={"CI": ""}, answer=answer),
                                   "vale would not report its version")

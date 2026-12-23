@@ -19,7 +19,7 @@ from . import gitutil
 from .errors import CheckError
 
 BETTERLEAKS_VERSION = "2.0.3"
-VALE_VERSION = "3.30.0"
+VALE_VERSION = "3.33.1"
 _URL = "https://github.com/betterleaks/betterleaks/releases/download/v{v}/betterleaks_{v}_{platform}.tar.gz"
 _VALE_URL = "https://github.com/vale-cli/vale/releases/download/v{v}/vale_{v}_{platform}.tar.gz"
 # name -> {version, member, url, version_args, answer, platforms: {platform: SHA-256 of the tarball}, names}. The hashes
@@ -48,10 +48,10 @@ TOOLS: Dict[str, dict] = {
         "names": {"darwin_arm64": "macOS_arm64", "darwin_x64": "macOS_64-bit", "linux_x64": "Linux_64-bit",
                   "linux_arm64": "Linux_arm64"},
         "platforms": {
-            "darwin_arm64": "c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc",
-            "darwin_x64": "8e2f00a4b64a211b47ec97303c15cea6ded191d83baf3d548782194fbc4523fa",
-            "linux_x64": "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819",
-            "linux_arm64": "0ca729cfa7bf51f92033c7524a1c8ec9dfe8f6636935de0dc87d8a77ff5b0584",
+            "darwin_arm64": "1fb26df729afdce1c932b22bcbaea08bedbec8d81d45dbf7760ffe371f8366c8",
+            "darwin_x64": "c82f9397090f03bb37576cca4230a83a993921df443622169518501cc5d83b4d",
+            "linux_x64": "72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1",
+            "linux_arm64": "5b1f5264c0062dbeda43b1e8ed05d7217089082c1789117652f5804775eb0e7b",
         },
     },
 }
