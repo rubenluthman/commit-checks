@@ -202,7 +202,7 @@ class RollOutBase(Base):
         for name, tag in pins.items():
             args += ["--pin", "%s=%s" % (name, tag)]
         if "--apply" in flags and "--only" not in flags:  # which --apply needs: every repository of the list
-            flags = flags + tuple(a for n in self.listed(list_path) for a in ("--only", n))
+            flags = tuple(flags) + tuple(a for n in self.listed(list_path) for a in ("--only", n))
         return [sys.executable, "-m", "commit_checks", "roll-out", "--list", list_path or self.write_list()] + args + list(flags), e
 
     def roll(self, to, *flags, list_path=None, env=None, pins=None, stdout_path=None):
