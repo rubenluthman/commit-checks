@@ -11,7 +11,7 @@ import re
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from . import gitutil
-from .docs import read_index
+from .docs import read_index_files
 from .errors import CheckError, Finding
 
 SETTINGS_CHECK = "settings-keys"
@@ -270,8 +270,9 @@ def check_settings_keys(ctx) -> List[Finding]:
     consts = {}  # type: Dict[str, List[Const]]
     per_file = []  # type: List[Tuple[str, List[Use]]]
     code = []  # type: List[str]
+    texts = read_index_files(ctx.root, paths)
     for path in sorted(paths):
-        text = read_index(ctx.root, path)
+        text = texts[path]
         toks = tokenize(text)
         file_consts, uses = analyse(toks)
         for c in file_consts:

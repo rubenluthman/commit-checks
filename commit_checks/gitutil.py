@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .errors import CheckError
 
@@ -106,6 +106,30 @@ def staged_added_paths(root: str) -> List[str]:
 
 def index_paths(root: str) -> List[str]:
     return split_z(run(["ls-files", "-z"], root).stdout)
+
+
+def index_files(root: str, paths: List[str]) -> Dict[str, bytes]:
+    """The staged content of every path, read by one git process. A path git can't give is an error, never left out."""
+    # git takes one name a line, so a path that holds a newline gets a call of its own.
+    out = {p: run(["show", ":" + p], root).stdout for p in paths if "\n" in p}
+    asked = [p for p in paths if p not in out]
+    if not asked:
+        return out
+    data = run(["cat-file", "--batch"], root, "".join(":%s\n" % p for p in asked).encode("utf-8", "surrogateescape")).stdout
+    at = 0
+    for path in asked:
+        end = data.find(b"\n", at)
+        header = data[at:end].split(b" ") if end >= 0 else []
+        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+            raise CheckError("git cat-file gave no content for %s" % path)
+        start, at = end + 1, end + 1 + int(header[2])
+        if data[at:at + 1] != b"\n":
+            raise CheckError("git cat-file cut %s short" % path)
+        out[path] = data[start:at]
+        at += 1
+    if at != len(data):
+        raise CheckError("git cat-file gave more than was asked for")
+    return out
 
 
 def export_index(root: str, dest: str) -> None:

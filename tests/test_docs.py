@@ -1,5 +1,9 @@
 import os
+import types
+from unittest import mock
 
+from commit_checks import gitutil
+from commit_checks.errors import CheckError
 from support import Base
 
 
@@ -75,6 +79,41 @@ class LinkTests(Base):
         r = self.md("[x](nope.md)\n")
         r.settings(allow=[{"rule": "links", "path": "docs/a.md", "reason": "generated at build time"}])
         self.assertPasses(r.run("verify"))
+
+
+class ManyFilesTests(Base):
+    """One git call reads many files: each gets its own bytes, and an answer git cuts short is an error."""
+
+    def staged(self):
+        r = self.repo()
+        files = {"plain.md": b"one\n", "empty.md": b"", "no newline.md": b"x", "å ö.md": "å\n".encode("utf-8"),
+                 "new\nline.md": b"odd\n", "bin.dat": b"\x00\n:plain.md missing\n\xff"}
+        for name, data in files.items():
+            r.write(name, data, binary=True)
+            r.git("add", "--", name)
+        r.write("plain.md", b"only on disk\n", binary=True)
+        return r, files
+
+    def test_every_file_gets_its_own_staged_bytes(self):
+        r, files = self.staged()
+        self.assertEqual(gitutil.index_files(r.root, list(files)), files)
+        self.assertEqual(gitutil.index_files(r.root, ["plain.md"] * 2), {"plain.md": b"one\n"})
+        self.assertEqual(gitutil.index_files(r.root, []), {})
+
+    def test_a_path_git_does_not_have_is_an_error(self):
+        r, _ = self.staged()
+        for paths in (["gone.md"], ["plain.md", "gone.md"], ["gone\naway.md"], ["gone.md", "plain.md"]):
+            with self.subTest(paths=paths), self.assertRaises(CheckError):
+                gitutil.index_files(r.root, paths)
+
+    def test_a_damaged_answer_is_an_error(self):
+        good = b"0a blob 3\nabc\n"
+        for name, data in (("empty", b""), ("cut", good[:-3]), ("no end", good[:-1]), ("more", good + b"x"), ("tree", b"0a tree 3\nabc\n")):
+            with self.subTest(name), mock.patch.object(gitutil, "run", return_value=types.SimpleNamespace(stdout=data)):
+                with self.assertRaises(CheckError):
+                    gitutil.index_files("/", ["a.md"])
+        with mock.patch.object(gitutil, "run", return_value=types.SimpleNamespace(stdout=good)):
+            self.assertEqual(gitutil.index_files("/", ["a.md"]), {"a.md": b"abc"})
 
 
 class AdrTests(Base):

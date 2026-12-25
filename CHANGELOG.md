@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.15.1] - Unreleased
+
+- The `links`, `adr-format` and `settings-keys` checks read all their files with one Git call instead of one for each file, so a commit in a repository with many documents takes seconds less.
+
 ## [0.15.0] - 2026-12-23
 
 - `pre-push` says when the [last finished CI run](docs/checks.md#a-push-says-when-the-last-ci-run-failed) of the default branch failed, with its address. It never refuses the push.

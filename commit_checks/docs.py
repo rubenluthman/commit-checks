@@ -22,6 +22,11 @@ def read_index(root: str, path: str) -> str:
     return gitutil.run(["show", ":" + path], root).stdout.decode("utf-8", "replace")
 
 
+def read_index_files(root: str, paths: List[str]) -> Dict[str, str]:
+    """The staged content of many files at once."""
+    return {p: data.decode("utf-8", "replace") for p, data in gitutil.index_files(root, paths).items()}
+
+
 def _index_lines(root: str, path: str) -> List[str]:
     """The lines of one staged file, without the empty one after the last newline."""
     lines = read_index(root, path).replace("\r\n", "\n").split("\n")
@@ -71,10 +76,10 @@ def check_links(ctx) -> List[Finding]:
     files, dirs = _known(paths)
     exclude = ctx.settings.data.get("links_exclude", [])
     out: List[Finding] = []
-    for f in sorted(p for p in paths if p.endswith(".md")):
-        if any(fnmatch.fnmatchcase(f, pat) for pat in exclude):
-            continue
-        text = strip_code(read_index(ctx.root, f))
+    checked = sorted(p for p in files if p.endswith(".md") and not any(fnmatch.fnmatchcase(p, pat) for pat in exclude))
+    texts = read_index_files(ctx.root, checked)
+    for f in checked:
+        text = strip_code(texts[f])
         for raw in _targets(text):
             target = raw.strip()
             if target.startswith("<") and target.endswith(">"):
@@ -160,6 +165,7 @@ def check_adr_format(ctx) -> List[Finding]:
     adrs: List[Dict[str, str]] = []
     seen: Set[str] = set()
     names = sorted(p[len(folder) + 1:] for p in paths if p != layout.index)
+    texts = read_index_files(ctx.root, paths)
     for name in names:
         label = "%s/%s" % (folder, name)
         m = layout.file_name.match(name)
@@ -167,7 +173,7 @@ def check_adr_format(ctx) -> List[Finding]:
             errors.append("%s: a decision record's file name must be %s-title.md" % (label, "N" * layout.digits))
             continue
         adr_id = m.group(1)
-        raw = read_index(ctx.root, label)
+        raw = texts[label]
         # Vale directive comments (to switch a rule off around a title) are not part of the record's text.
         text = "\n".join(l for l in raw.split("\n") if not VALE_DIRECTIVE.match(l))
         lines = text.split("\n")
@@ -208,7 +214,7 @@ def check_adr_format(ctx) -> List[Finding]:
         errors.append("%s: file is missing" % layout.index)
     else:
         rows: Dict[str, Dict[str, str]] = {}
-        for line in read_index(ctx.root, layout.index).split("\n"):
+        for line in texts[layout.index].split("\n"):
             cells = [c.strip() for c in line.split("|")]
             link = re.match(r"^\[(\d{%d})\]\(([^)]+)\)$" % layout.digits, cells[1] if len(cells) > 1 else "")
             if link:
