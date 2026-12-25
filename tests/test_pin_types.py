@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+from unittest import mock
 
 from support import env_for
 from test_rollout import RollOutBase, git, read, wait_until, write
@@ -279,6 +280,11 @@ class TestPipPin(PinTypeBase):
             write(os.path.join(root, "venv/installed"), self.sha[tag] + "\n")
         return root
 
+    def later(self):
+        """A commit in the package that no release holds."""
+        git(self.pkg, "commit", "-q", "--allow-empty", "-m", "later")
+        return git(self.pkg, "rev-parse", "HEAD")
+
     def move(self, *flags):
         return self.go(self.PKG, "v1.1.0", "--apply", *flags)
 
@@ -324,6 +330,19 @@ class TestPipPin(PinTypeBase):
         record = json.loads(read(os.path.join(root, ".git/record-seen")))
         self.assertEqual(record["reinstall"], [[self.PKG, "requirements.txt"]])
 
+    def test_a_commit_between_two_releases_moves_and_gets_the_comment(self):
+        """v1.1.0 holds the commit, so the move goes forward; `pins` names the line until then."""
+        for end in ("\n", "\r\n"):
+            with self.subTest(end=end):
+                self.consumers.clear()
+                text = (REQ % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}).replace("  # v1.0.0", "").replace("\n", end)
+                root = self.fonts(text)
+                self.assertIn("with no release named after it", self.pins(self.PKG).stdout)
+                proc = self.move()
+                self.assertPasses(proc)
+                self.assertEqual(self.requirements(root), (REQ % {"tag": "v1.1.0", "commit": self.sha["v1.1.0"]}).replace("\n", end))
+                self.assertEqual(self.pip_runs(root), self.runs_for("v1.1.0"))
+
     def test_crlf_and_another_spelling_of_the_name_are_kept(self):
         text = (REQ % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}).replace("typeface-production[", "Typeface_Production[")
         text = text.replace("\n", "\r\n")
@@ -349,7 +368,8 @@ class TestPipPin(PinTypeBase):
             "also without a URL": (good + "typeface_production>=1\n", "2 lines"),
             "a tag instead of a commit": (good.replace(self.sha["v1.0.0"], "v1.0.0"), "not written as"),
             "a short commit": (good.replace(self.sha["v1.0.0"], self.sha["v1.0.0"][:12]), "not written as"),
-            "no comment": (good.replace("  # v1.0.0", ""), "not written as"),
+            "no comment and a commit the release lacks": (good.replace(self.sha["v1.0.0"] + "  # v1.0.0", "1" * 40), "does not hold"),
+            "no comment and a later commit than the release": (good.replace(self.sha["v1.0.0"] + "  # v1.0.0", self.later()), "does not hold"),
             "a comment that is no release": (good.replace("# v1.0.0", "# latest"), "not written as"),
             "another release's tag": (good.replace("# v1.0.0", "# v1.0.1"), "another commit"),
             "a tag the package lacks": (good.replace("# v1.0.0", "# v9.9.9"), "not a tag"),
@@ -386,6 +406,23 @@ class TestPipPin(PinTypeBase):
             self.assertBlocks(proc)
             self.assertIn("no venv/bin/pip", proc.stdout)
             self.assertUntouched(root, head)
+
+    def test_a_venv_without_pip_is_filled_with_uv(self):
+        """uv makes a venv without pip. A failed gate puts the old release back with uv too."""
+        tools = os.path.join(self.tmp, "uv-bin")
+        # drops `pip install --python venv/bin/python`, then does what the stand-in for pip does
+        write(os.path.join(tools, "uv"), FAKE_PIP.replace("#!/bin/sh\n", '#!/bin/sh\ntest "$1 $2 $3 $4" = "pip install --python venv/bin/python" || exit 9\n'
+                                                          "shift 4\nset -- install \"$@\"\n", 1), 0o755)
+        for gate, tag in ((LOOK, "v1.1.0"), ("exit 1", "v1.0.0")):
+            with self.subTest(gate=gate), mock.patch.dict(os.environ, PATH=tools + os.pathsep + os.environ["PATH"]):
+                self.consumers.clear()
+                root = self.fonts(gate=gate)
+                os.rename(os.path.join(root, "venv/bin/pip"), os.path.join(root, "venv/bin/python"))
+                self.assertEqual(self.move().returncode == 0, tag == "v1.1.0")
+                self.assertEqual(self.installed(root), self.sha[tag])
+                self.assertEqual(self.requirements(root), REQ % {"tag": tag, "commit": self.sha[tag]})
+                runs = [run.replace("--force-reinstall", "--reinstall") for t in dict.fromkeys(("v1.1.0", tag)) for run in self.runs_for(t)]
+                self.assertEqual(self.pip_runs(root), runs)
 
     def test_a_failed_install_puts_back_the_file_and_the_package(self):
         root = self.fonts()
