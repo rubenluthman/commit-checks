@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.15.2] - Unreleased
+
 ## [0.15.1] - 2026-12-26
 
 - The `links`, `adr-format` and `settings-keys` checks read all their files with one Git call instead of one for each file, so a commit in a repository with many documents takes seconds less.
