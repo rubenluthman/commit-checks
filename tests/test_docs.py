@@ -189,6 +189,13 @@ class AdrTests(Base):
         r.stage("docs/adr/" + fname(1), record(1, body=fenced).replace("## Why\n\nBecause.\n\n", ""))
         self.assertAdr(r, "headings must be exactly")
 
+    def test_code_between_backticks_on_one_line_opens_no_fence(self):
+        r = self.adrs(1)
+        r.stage("docs/adr/" + fname(1), record(1, body="```git mv```"))
+        self.assertPasses(r.run("verify"))
+        r.stage("docs/adr/" + fname(1), record(1, body="````md\n```\n## Why\n```\n````"))
+        self.assertPasses(r.run("verify"))
+
     def test_an_empty_section_fails(self):
         r = self.adrs(1)
         r.stage("docs/adr/" + fname(1), record(1).replace("Because.", ""))
