@@ -173,6 +173,17 @@ class PrivateNameTests(Base):
                 for name in ("zebra" + "foo", "quux" + "bar", "okapi" + "baz"):
                     self.assertNotIn(name, (proc.stdout + proc.stderr).lower())
 
+    def test_a_list_that_is_not_utf8_is_an_error_that_quotes_nothing(self):
+        r = self.repo(visibility="public")
+        r.stage("a.md", "x\n")
+        data = ("zebra" + "foo").encode() + b"\xe5\n"  # Latin-1
+        with open(r.names_file, "wb") as fh:
+            fh.write(data)
+        for proc in (r.run("pre-commit", use_names=True), r.run("ci", env={"COMMIT_CHECKS_PRIVATE_NAMES": os.fsdecode(data)})):
+            self.assertErrors(proc, "is not UTF-8 text")
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertNotIn("zebra" + "foo", proc.stdout + proc.stderr)
+
     def test_a_scanner_that_fails_for_another_reason_still_says_why(self):
         r = self.repo(visibility="public")
         r.stage("a.md", "x\n")

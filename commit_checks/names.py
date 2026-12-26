@@ -40,6 +40,12 @@ def load(required: bool) -> List[str]:
                     content = fh.read()
             except OSError as exc:
                 raise CheckError("cannot read the private-names list %s: %s" % (path, exc))
+            except UnicodeDecodeError:
+                raise CheckError("the private-names list %s is not UTF-8 text" % path) from None
+    try:
+        content.encode("utf-8")  # a secret that is not UTF-8 reaches us with escapes the scanner cannot be given
+    except UnicodeEncodeError:
+        raise CheckError("%s is not UTF-8 text" % source) from None
     names = parse(content)
     if required and not names:
         raise CheckError(
