@@ -40,6 +40,9 @@ WAIT_STALE_ENV = "COMMIT_CHECKS_ROLL_OUT_WAIT_STALE"  # seconds; a test seam
 POLL = 1.0  # seconds between looks at a running command's output
 GATE_TIMEOUT = 600  # seconds for a package's gate
 GATE_TIMEOUT_ENV = "COMMIT_CHECKS_ROLL_OUT_GATE_TIMEOUT"  # seconds; a test seam
+INDEX_WAIT = 1200  # seconds for another git command to let go of the index: `git commit -- FILES` holds it while its hook runs
+INDEX_WAIT_ENV = "COMMIT_CHECKS_ROLL_OUT_INDEX_WAIT"  # seconds; a test seam
+INDEX_WAIT_STOPPED = 30  # the same after a signal: the run record lets the next run undo what is left
 PUSH_TIMEOUT = 300  # seconds for `git push` and for `gh pr create`
 PUSH_TIMEOUT_ENV = "COMMIT_CHECKS_ROLL_OUT_PUSH_TIMEOUT"  # seconds; a test seam
 WATCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verifywatch.py")
@@ -208,6 +211,7 @@ class Run:
         self.wait_stale = _seconds(WAIT_STALE_ENV, WAIT_STALE)
         self.gate_timeout = _seconds(GATE_TIMEOUT_ENV, GATE_TIMEOUT)
         self.push_timeout = _seconds(PUSH_TIMEOUT_ENV, PUSH_TIMEOUT)
+        self.index_wait = _seconds(INDEX_WAIT_ENV, INDEX_WAIT)
         self.out = sys.stdout
         self.started: Dict[str, float] = {}  # repository name -> monotonic start, for repositories roll-out edited
         self.waited: Dict[str, float] = {}  # repository name -> seconds its commands waited for the lock
@@ -288,6 +292,32 @@ def _past_limit_text(limit: float, waited: float) -> str:
     return text
 
 
+def _index_locked(root: str) -> bool:
+    path = _git(root, "rev-parse", "--git-path", "index.lock").stdout.decode().strip()
+    return os.path.lexists(os.path.join(root, path))
+
+
+def _index_free(name: str, root: str, run: Run, limit: Optional[float] = None) -> bool:
+    """Wait until no other git command holds the repository's index. False when one still does after the limit."""
+    if not _index_locked(root):
+        return True
+    limit = run.index_wait if limit is None else min(limit, run.index_wait)
+    _emit(run.out, "%-14s %s: another git command holds the index; waiting up to %s\n" % ("WAITING", name, _limit_text(limit)))
+    began = time.monotonic()
+    try:
+        while time.monotonic() - began < limit:
+            time.sleep(min(POLL, limit / 10))
+            if not _index_locked(root):
+                return True
+        return False
+    finally:
+        run.add_waited(name, time.monotonic() - began)
+
+
+def _index_text(run: Run) -> str:
+    return "another git command has held the index for %s" % _limit_text(run.index_wait)
+
+
 def undeclared(root: str, others: List[PinType]) -> List[str]:
     """Packages the repository pins that its list entry does not name."""
     return [not_listed_text(p.name) for p in others if p.detect(root)]
@@ -315,6 +345,7 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
     try:
         if os.path.realpath(gitutil.toplevel(root)) != os.path.realpath(root):
             return Result(name, "blocked", "not the root of a git repository")
+        start = _git(root, "rev-parse", "-q", "--verify", "HEAD", ok=(0, 1)).stdout.decode().strip()  # what the pins are read at
         problems = [not_found_text(p.name) for p, _t in pins if not p.detect(root, entry)] + undeclared(root, others or [])
         if problems:
             return Result(name, "blocked", "; ".join(problems))
@@ -340,11 +371,18 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
             if any(x[2].status == "range" for x in planned):
                 return Result(name, "range", "version range in a library, nothing to move", notes)
             current = ", ".join("%s %s" % (t.name, pin.current) for t, _g, pin in planned)
+            behind = _unpushed(root, planned, run)
+            if behind:
+                return Result(name, "unpushed", "%s; the commit of %s is not on origin: look at the unpushed commits and push them" % (current, behind), notes)
             return Result(name, "current", current, notes)
         held_pins = [x for x in updates if x[0].name in held]
         updates = [x for x in updates if x[0].name not in held]
         if not updates:
             return Result(name, "held", "; ".join(sorted({held[t.name] for t, _g, _p in held_pins})), notes)
+        if run.apply and _index_locked(root):  # a commit in progress: its files count as changes until it lands
+            if not _index_free(name, root, run):
+                return _with_held(Result(name, "skipped", _index_text(run) + "; nothing changed", notes), held_pins, held)
+            return process(entry, pins, run, held, others)  # the pins may read otherwise now
         if _git(root, "status", "--porcelain").stdout.strip():
             return _with_held(Result(name, "skipped", "has uncommitted changes", notes), held_pins, held)
         branch, default = current_branch(root), default_branch(root)
@@ -376,9 +414,29 @@ def process(entry: dict, pins: List[Tuple[PinType, Target]], run: Run, held: Opt
         if not run.apply:
             where = ", opens a pull request" if collab else ""
             return _with_held(Result(name, "would update", "%s (%s%s)" % (verb, ", ".join(paths), where), notes), held_pins, held)
-        return _with_held(_apply(entry, root, updates, run, default, collab, verb, notes), held_pins, held)
+        return _with_held(_apply(entry, root, updates, run, default, collab, verb, notes, start), held_pins, held)
     except (CheckError, OSError, subprocess.SubprocessError) as exc:
         return _with_held(Result(name, "blocked", str(exc), notes), held_pins, held)
+
+
+def _unpushed(root: str, planned: List[Planned], run: Run) -> str:
+    """The packages whose pin commit sits on the local default branch and not on origin's, as after a refused push."""
+    default = default_branch(root)
+    if default is None or not _branch_exists(root, default):
+        return ""
+
+    def found() -> str:
+        if _git(root, "show-ref", "--verify", "-q", "refs/remotes/origin/" + default, ok=(0, 1)).returncode != 0:
+            return ""
+        log = _git(root, "log", "--format=%s", "refs/remotes/origin/%s..refs/heads/%s" % (default, default)).stdout.decode("utf-8", "replace")
+        subjects = set(log.splitlines())
+        return ", ".join(t.name for t, g, _p in planned if t.subject(g.tag) in subjects)
+
+    names = found()
+    if names and run.push:  # it may have been pushed from elsewhere
+        _git(root, "fetch", "-q", "origin")
+        names = found()
+    return names
 
 
 def _restore_modules(root: str, aside: Optional[str], had: bool) -> Optional[str]:
@@ -433,25 +491,104 @@ def _ours(root: str, data: dict, tip: str) -> bool:
     return True
 
 
+def _outside(root: str, old: str, new: str, files: List[str]) -> List[str]:
+    """What changed from one commit to the other, except `files`."""
+    changed = gitutil.split_z(_git(root, "diff", "--name-only", "--no-renames", "-z", old, new).stdout)
+    return [rel for rel in changed if rel not in files]
+
+
 def _branch_exists(root: str, branch: str) -> bool:
     return _git(root, "show-ref", "--verify", "-q", "refs/heads/" + branch, ok=(0, 1)).returncode == 0
+
+
+def _states(root: str, files: List[str], revision: Optional[str] = None) -> Dict[str, str]:
+    """Mode and blob of each file, as it is on disk now or in `revision`; "" for one that is not there."""
+    out = {}
+    for rel in files:
+        path = os.path.join(root, rel)
+        if revision is not None:
+            fields = _git(root, "ls-tree", revision, "--", rel).stdout.decode("utf-8", "replace").split()
+            out[rel] = "%s %s" % (fields[0], fields[2]) if fields else ""
+        elif os.path.islink(path) or not os.path.isfile(path):
+            out[rel] = "link" if os.path.islink(path) else ""
+        else:
+            blob = _git(root, "hash-object", "--", rel).stdout.decode().strip()
+            out[rel] = "%s %s" % ("100755" if os.stat(path).st_mode & 0o100 else "100644", blob)
+    return out
+
+
+def _changed(root: str, wrote: Dict[str, str]) -> List[str]:
+    """The files that are not on disk as the run wrote them."""
+    now = _states(root, sorted(wrote))
+    return [rel for rel in sorted(wrote) if now[rel] != wrote[rel]]
+
+
+def _edited(root: str, wrote: Dict[str, str]) -> List[str]:
+    """The files that hold someone else's edit: neither as the run wrote them nor as HEAD has them."""
+    changed = _changed(root, wrote)
+    now, head = _states(root, changed), _states(root, changed, "HEAD")
+    return [rel for rel in changed if now[rel] != head[rel]]
+
+
+def _undo(name: str, root: str, data: dict, run: Run, aside: Optional[str], had: bool, reinstall: Optional[List[List[str]]],
+          record: Optional["RunRecord"] = None, stop: Optional[BaseException] = None) -> Tuple[bool, Optional[str]]:
+    """Undo the run's work once no other git command holds the index. Returns (whether it was undone, what is left to
+    look at or None), and removes the record when nothing is. It never raises an error of its own, so the signal in
+    `stop`, or the failure the caller holds, is what the run reports. A signal that arrives during the wait shortens
+    the wait and is raised after the undo."""
+    try:
+        free = _index_free(name, root, run, INDEX_WAIT_STOPPED if stop else None)
+    except KeyboardInterrupt as exc:
+        if stop is None:
+            done, left = _undo(name, root, data, run, aside, had, reinstall, record, exc)
+            _stopped(exc, _undone_text(done, left, "edits undone"))
+            raise
+        free = False
+    except (CheckError, OSError, subprocess.SubprocessError) as exc:
+        return False, "%s; the next --apply undoes them" % exc
+    if not free:
+        return False, "another git command holds the index; the next --apply undoes them"
+    try:
+        left = _rollback(name, root, data, run, aside, had, reinstall)
+    except (CheckError, OSError, subprocess.SubprocessError) as exc:
+        return False, "%s; the next --apply undoes them" % exc
+    if record is not None and not left:
+        record.remove()
+    return True, left
+
+
+def _undone_text(done: bool, left: Optional[str], undone: str) -> str:
+    if not done:
+        return "the run's edits are still there: %s" % left
+    return undone + (", but " + left if left else "")
 
 
 def _rollback(name: str, root: str, data: dict, run: "Run", aside: Optional[str] = None, had: bool = True,
               reinstall: Optional[List[List[str]]] = None) -> Optional[str]:
     """Undo everything the run did here, and nothing else. The repository was clean when the run began, but another
     session may have committed, staged or edited since: a branch moves back only over the run's own commits, and only
-    the files the run edits are restored. `data` is the run record. Returns what could not be undone, with what to do
-    about it, or None. `reinstall` holds [package, file] pairs."""
-    start, default, collab, files = data["start"], data["default"], data["collab"], data["files"]
+    the files the run edits are restored, except one that also holds someone else's edit. `data` is the run record;
+    `data["kept"]` names the files left alone. Returns what could not be undone, with what to do about it, or None.
+    `reinstall` holds [package, file] pairs."""
+    start, default, collab = data["start"], data["default"], data["collab"]
+    files = data.get("touched", data["files"])
     with _signals_ignored():
         problems = []
         ours = current_branch(root) in ((default, PR_BRANCH) if collab else (default,)) and _ours(root, data, "HEAD")
         if ours and _git(root, "rev-parse", "HEAD").stdout.decode().strip() != start:
+            swept = _outside(root, start, "HEAD", files)  # files a commit hook added: they stay on disk, uncommitted
             _git(root, "reset", "-q", "--soft", start)
-        _git(root, "checkout", "-q", "HEAD", "--", *files)
-        if not ours and _git(root, "diff", "--quiet", start, "HEAD", "--", *files, ok=(0, 1)).returncode != 0:
-            problems.append("another session's commits are kept and the new pin is among them; check %s by hand" % ", ".join(files))
+            if swept:
+                _git(root, "reset", "-q", "HEAD", "--", *swept)
+        kept = _edited(root, {f: s for f, s in data.get("wrote", {}).items() if f in files})
+        if kept:
+            _git(root, "reset", "-q", "HEAD", "--", *kept)
+        mine = [f for f in files if f not in kept]
+        if mine:
+            _git(root, "checkout", "-q", "HEAD", "--", *mine)
+        data["kept"] = kept
+        if not ours and _git(root, "diff", "--quiet", start, "HEAD", "--", *data["files"], ok=(0, 1)).returncode != 0:
+            problems.append("another session's commits are kept and the new pin is among them; check %s by hand" % ", ".join(data["files"]))
         if collab and ours:
             if current_branch(root) != default:
                 _git(root, "checkout", "-q", default)
@@ -512,6 +649,15 @@ class RunRecord:
             raise
         return cls(path, fd)
 
+    def update(self, data: dict) -> None:
+        """Write new content into the same file, because a new file would not carry the lock. One cut short by a crash
+        cannot be read, and the next run then asks for a look."""
+        text = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        os.lseek(self.fd, 0, os.SEEK_SET)
+        os.ftruncate(self.fd, 0)
+        os.write(self.fd, text)
+        os.fsync(self.fd)
+
     def remove(self) -> None:
         try:
             os.unlink(self.path)
@@ -535,12 +681,19 @@ def _restorable(root: str, data: dict) -> bool:
     if current_branch(root) not in ((default, PR_BRANCH) if collab else (default,)):
         return False
     if not _ours(root, data, "HEAD"):
+        # Another session's commit on top is fine while no commit since the start holds the pins: the undo keeps it.
+        if collab or _git(root, "merge-base", "--is-ancestor", start, "HEAD", ok=(0, 1)).returncode != 0:
+            return False
+        if _git(root, "diff", "--quiet", start, "HEAD", "--", *files, ok=(0, 1)).returncode != 0:
+            return False
+    if not set(data.get("touched", [])) <= files or _edited(root, data.get("wrote", {})):
         return False
     if collab and _branch_exists(root, PR_BRANCH) and not _ours(root, data, PR_BRANCH):
         return False
     status = _git(root, "status", "--porcelain=v1", "-z").stdout
     for entry in gitutil.split_z(status):
-        if set(entry[:2]) - set("M ") or entry[3:] not in files:  # roll-out only modifies files it names
+        # roll-out only modifies files it names, and a change on top of what it staged is someone else's
+        if set(entry[:2]) - set("M ") or entry[:2] == "MM" or entry[3:] not in files:
             return False
     return True
 
@@ -593,7 +746,7 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
             fine = False
         if not fine:
             return changed
-        short = data["start"][:7]
+        short = (data["start"] if _ours(root, data, "HEAD") else _git(root, "rev-parse", "HEAD").stdout.decode().strip())[:7]
         if not run.apply:
             return Result(name, "interrupted", "an earlier run (pid %d, started %s) stopped here and left its edits; "
                           "--apply undoes them first (back to %s)" % (pid, time.strftime("%H:%M", time.localtime(began)), short))
@@ -602,9 +755,9 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
         if (not (aside is None or isinstance(aside, str)) or not isinstance(had, bool) or not isinstance(reinstall, list)
                 or not all(isinstance(r, list) and len(r) == 2 and r[0] in PIN_TYPES and isinstance(r[1], str) for r in reinstall)):
             return Result(name, "blocked", "the run record left here cannot be read; " + hand)
-        stuck = _rollback(name, root, data, run, aside, had, reinstall)
-        if stuck:
-            return Result(name, "blocked", "undid an earlier run's edits, but " + stuck)
+        done, left = _undo(name, root, data, run, aside, had, reinstall)
+        if not done or left:
+            return Result(name, "blocked", _undone_text(done, left, "undid an earlier run's edits"))
         notes = []
         if data["collab"] and _git(root, "show-ref", "--verify", "-q", "refs/remotes/origin/" + PR_BRANCH, ok=(0, 1)).returncode == 0:
             notes.append("origin/%s exists; roll-out never deletes a remote branch" % PR_BRANCH)
@@ -840,9 +993,8 @@ def _quick_checks(name: str, root: str, run: Run, commands: List[Tuple[str, List
 
 
 def _apply(entry: dict, root: str, updates: List[Planned], run: Run, default: str, collab: bool, verb: str,
-           notes: List[str]) -> Result:
+           notes: List[str], start: str) -> Result:
     name = entry["name"]
-    start = _git(root, "rev-parse", "HEAD").stdout.decode().strip()
     paths = sorted(rel for _t, _g, pin in updates for rel in pin.files)
     data = {"format": RECORD_FORMAT, "start": start, "default": default, "collab": collab, "files": paths,
             "subjects": [t.subject(g.tag) for t, g, _p in updates], "pid": os.getpid(), "started": time.time()}
@@ -857,6 +1009,13 @@ def _apply(entry: dict, root: str, updates: List[Planned], run: Run, default: st
                           % _shown_path(aside, root), notes)
         data["aside"] = aside
         data["had_modules"] = os.path.lexists(os.path.join(root, "node_modules"))
+    # Once more, right before the first edit: another session may have worked here while the pins were read and fetched.
+    if not _index_free(name, root, run):
+        return Result(name, "skipped", _index_text(run) + "; nothing changed", notes)
+    if _tip(root, default) != start or (run.push and _git(root, "rev-parse", "refs/remotes/origin/" + default).stdout.decode().strip() != start):
+        return Result(name, "skipped", _moved_text(default), notes)
+    if _git(root, "status", "--porcelain").stdout.strip():
+        return Result(name, "skipped", "has uncommitted changes", notes)
     record = RunRecord.create(root, data)
     try:
         return _apply_recorded(entry, root, updates, run, default, collab, verb, notes, data, record, aside,
@@ -890,6 +1049,11 @@ def _tip(root: str, branch: str) -> Optional[str]:
     return _git(root, "rev-parse", "HEAD").stdout.decode().strip() if current_branch(root) == branch else None
 
 
+def _kept_text(data: dict) -> str:
+    kept = data.get("kept")
+    return "; %s was edited during the run and is left as it is, with that edit and the new pin in it" % ", ".join(kept) if kept else ""
+
+
 def _moved_text(branch: str) -> str:
     return "%s moved during the run (another session works here); nothing was pushed and its work is kept; run it again" % branch
 
@@ -908,8 +1072,15 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
     try:
         if collab:
             _git(root, "checkout", "-q", "-b", PR_BRANCH)
+        data["touched"], data["wrote"] = [], {}  # what an undo may restore, and how the run left it
         for _t, _g, pin in updates:
+            mine = sorted(pin.files)
+            if _states(root, mine) != _states(root, mine, "HEAD"):  # an earlier pin's npm takes seconds
+                raise CheckError("%s changed during the run (another session works here)" % ", ".join(mine))
+            data["touched"] += mine
             pin.write(root)
+            data["wrote"].update(_states(root, mine))
+        record.update(data)
         _git(root, "add", "--", *paths)  # the consumer's verification scans what is staged
         phase = "verify"
         os.makedirs(run.log_dir, exist_ok=True)
@@ -942,6 +1113,8 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
         elif failure is None and full:
             notes = notes + ["no %s; only the commit hooks checked this" % VERIFY_SCRIPT]
         phase = "commit"
+        if failure is None and not _index_free(name, root, run):
+            failure = Result(name, "blocked", _index_text(run) + "; nothing was committed; files restored", notes)
         if failure is None:
             branch, tip = PR_BRANCH if collab else default, data["start"]
             _git(root, "reset", "-q", "HEAD", "--", *paths)
@@ -951,6 +1124,11 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
                 message = ["-m", ptype.subject(target.tag)] + (["-m", pin.body] if pin.body else [])
                 if _tip(root, branch) != tip:
                     failure = Result(name, "blocked", _moved_text(branch), notes)
+                    break
+                edited = _changed(root, {rel: data["wrote"][rel] for rel in pin.files})
+                if edited:
+                    failure = Result(name, "blocked", "%s changed during the run (another session works here); nothing was pushed; files restored"
+                                     % ", ".join(edited), notes)
                     break
                 # By name: whatever another session staged during the run stays out of the commit.
                 code, output, late, waited = _watched(["git", "commit", "-q"] + message + ["--"] + sorted(pin.files), root, run.log_path(name),
@@ -968,6 +1146,16 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
                 if not pin.committed(root, "HEAD"):
                     failure = Result(name, "blocked", "the new commit does not contain the new pin; files restored", notes)
                     break
+                own = {rel: data["wrote"][rel] for rel in sorted(pin.files)}
+                if _states(root, sorted(own), "HEAD") != own:  # `committed` reads only the version in a lockfile
+                    failure = Result(name, "blocked", "the new commit holds another change to %s; nothing was pushed; files restored"
+                                     % ", ".join(sorted(own)), notes)
+                    break
+                extra = _outside(root, tip, "HEAD", list(own))
+                if extra and _tip(root, branch) and _ours(root, data, "HEAD"):
+                    failure = Result(name, "blocked", "the new commit also holds %s, which a commit hook or another session added; nothing was pushed; files restored"
+                                     % ", ".join(extra), notes)
+                    break
                 made = _tip(root, branch)
                 if not made or _git(root, "log", "-1", "--format=%P", made).stdout.decode().strip() != tip:
                     failure = Result(name, "blocked", _moved_text(branch), notes)
@@ -984,23 +1172,24 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             if _git(root, "status", "--porcelain").stdout.strip():
                 notes = notes + ["the repository is not clean after the run; check it by hand"]
     except BaseException as exc:
-        stuck = _rollback(name, root, data, run, aside, had, reinstall)
-        if stuck:  # the record stays: the next run looks again
-            _stopped(exc, "edits undone, but " + stuck)
-        else:
-            record.remove()
-            _stopped(exc, "verification stopped, edits undone" if phase == "verify" else "edits undone")
+        done, left = _undo(name, root, data, run, aside, had, reinstall, record, exc if isinstance(exc, KeyboardInterrupt) else None)
+        undone = "edits undone" + _kept_text(data)
+        _stopped(exc, _undone_text(done, left, "verification stopped, " + undone if phase == "verify" and not left else undone))
+        if isinstance(exc, CheckError) and (not done or left or data.get("kept")):
+            raise CheckError("%s; %s" % (exc, _undone_text(done, left, undone))) from exc
         raise
     if failure is not None:
-        stuck = _rollback(name, root, data, run, aside, had, reinstall)
-        if stuck:
-            failure.detail += "; " + stuck
-            if failure.status in OK:  # a restore that failed needs a look, whatever stopped the move
-                failure.status = "blocked"
-        if _git(root, "status", "--porcelain").stdout.strip():
+        done, left = _undo(name, root, data, run, aside, had, reinstall, record)
+        if not done:
+            failure.detail = failure.detail.replace("files restored", "files not restored")
+        elif data["kept"]:
+            failure.detail = failure.detail.replace("files restored", "other files restored") + _kept_text(data)
+        if left:
+            failure.detail += "; " + (left if done else _undone_text(done, left, ""))
+        if (left or data.get("kept")) and failure.status in OK:  # it needs a look, whatever stopped the move
+            failure.status = "blocked"
+        if done and _git(root, "status", "--porcelain").stdout.strip():
             failure.detail += "; WARNING: the repository is not clean: it holds changes roll-out did not make"
-        if not stuck:
-            record.remove()
         return failure
     if not run.push:
         record.remove()
@@ -1206,6 +1395,8 @@ def _main(ns: argparse.Namespace) -> int:
                 elif d["decision"] == "hold":
                     held[ptype.name] = "gate: " + str(d.get("reason", "no reason given"))
             finish(process(entry, active, run, held, others))
+        except (CheckError, OSError, subprocess.SubprocessError) as exc:  # the other repositories still get their turn
+            finish(Result(entry["name"], "blocked", str(exc)))
         except KeyboardInterrupt as exc:  # the repository in hand is already put back, or was never touched
             stopped = exc
             finish(Result(entry["name"], "interrupted", "%s; %s" % (_signal_name(exc), getattr(exc, "detail", "nothing was edited"))))

@@ -290,16 +290,38 @@ class TestRecordFromADeadRun(RecoveryBase):
         self.assertEqual(self.head(root), pushed)
         self.assertTrue(os.path.exists(self.record_path(root)))
 
-    def test_a_commit_with_another_subject_is_blocked(self):
+    def test_a_commit_with_another_subject_that_holds_the_pin_is_blocked(self):
         root = self.make_consumer("alpha")
         head = self.head(root)
-        write(os.path.join(root, "AGENTS.md"), "# more\n")
-        git(root, "add", "AGENTS.md")
-        git(root, "commit", "-q", "-m", "docs: someone's own work")
+        write(os.path.join(root, ".commit-checks.json"), read(os.path.join(root, ".commit-checks.json")) + "\n")
+        git(root, "commit", "-q", "-m", "docs: someone's own work", "--", ".commit-checks.json")
         mine = self.head(root)
         self.write_record(root, head)
         self.assertBlocks(self.roll("v1.1.0", "--apply"))
         self.assertEqual(self.head(root), mine)
+
+    def test_staged_pins_under_another_sessions_commit_are_undone_and_the_commit_stays(self):
+        root, head = self.kill_during_verify()
+        write(os.path.join(root, "theirs.txt"), "t\n")
+        git(root, "add", "theirs.txt")
+        git(root, "commit", "-q", "-m", "docs: their work", "--", "theirs.txt")
+        proc = self.roll("v1.1.0", "--apply")
+        self.assertPasses(proc)
+        self.assertIn("RESTORED       alpha", proc.stdout)
+        self.assertEqual(git(root, "log", "--format=%s", head + "..HEAD").splitlines(), [SUBJECT, "docs: their work"])
+        self.assertEqual(git(root, "status", "--porcelain"), "")
+
+    def test_an_edit_to_a_recorded_file_since_the_run_died_is_blocked(self):
+        for staged in (False, True):
+            root, _head = self.kill_during_verify() if not staged else (root, _head)
+            path = os.path.join(root, ".commit-checks.json")
+            write(path, read(path).replace("private", "going-public"))
+            if staged:
+                git(root, "add", ".commit-checks.json")
+            proc = self.roll("v1.1.0", "--apply")
+            self.assertBlocks(proc)
+            self.assertIn("the repository changed since", proc.stdout)
+            self.assertIn("going-public", read(path))
 
     def test_another_branch_is_blocked(self):
         root = self.make_consumer("alpha")

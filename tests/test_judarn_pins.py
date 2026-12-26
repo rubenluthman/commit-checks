@@ -144,6 +144,28 @@ class TestNpmPin(JudarnBase):
         self.assertIn("BLOCKED", proc.stdout)
         self.assertUntouched(root, head)
 
+    def test_another_change_to_the_lockfile_is_never_committed_under_the_pins_name(self):
+        """The version in it is right, so only a comparison of the whole file sees it."""
+        edit = "#!/bin/sh\necho >> package-lock.json\n"
+        for name, where in (("verify", "scripts/verify_commit.sh"), ("hook", ".git/hooks/pre-commit")):
+            with self.subTest(name):
+                files = self.files()
+                if name == "verify":
+                    files[where] = edit
+                root = self.app(name, files)
+                if name == "verify":
+                    os.chmod(os.path.join(root, where), 0o755)
+                    git(root, "commit", "-q", "-am", "chore: mode")
+                    git(root, "push", "-q", "origin", "main")
+                else:
+                    write(os.path.join(root, where), edit + "git add package-lock.json\n", 0o755)
+                head = self.head(root)
+                proc = self.go("judarn", "v1.1.0", "--apply", "--push", "--only", name)
+                self.assertBlocks(proc)
+                self.assertIn("package-lock.json was edited during the run and is left as it is", proc.stdout)
+                self.assertEqual((self.head(root), git(root, "rev-parse", "origin/main")), (head, head))
+                self.assertEqual(git(root, "status", "--porcelain"), "M package-lock.json")
+
     GATE_AFTER_CI = "#!/bin/sh\ntest -f .git/npm-ci-done || { echo 'gate ran before npm ci'; exit 1; }\n"
 
     def test_install_from_the_lock_runs_before_the_gate(self):
