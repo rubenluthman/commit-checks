@@ -493,6 +493,20 @@ class TestPipPin(PinTypeBase):
         self.assertIn("RESTORED", proc.stdout)
         self.assertEqual(self.pip_runs(root), self.runs_for("v1.0.0") + self.runs_for("v1.1.0"))
 
+    def test_a_run_that_stopped_before_this_pin_installs_nothing_again(self):
+        for touched, runs in (([], []), (["requirements.txt"], self.runs_for("v1.0.0"))):
+            with self.subTest(touched=touched):
+                self.consumers.clear()
+                root = self.fonts()
+                record = {"format": 1, "start": self.head(root), "default": "main", "collab": False, "files": ["requirements.txt"],
+                          "touched": touched, "subjects": [], "pid": 2 ** 22 + 1, "started": 0,
+                          "reinstall": [[self.PKG, "requirements.txt"]]}
+                write(os.path.join(root, ".git/commit-checks-roll-out.json"), json.dumps(record))
+                proc = self.move()
+                self.assertPasses(proc)
+                self.assertIn("RESTORED", proc.stdout)
+                self.assertEqual(self.pip_runs(root), runs + self.runs_for("v1.1.0"))
+
     def test_a_record_with_an_unreadable_reinstall_list_is_left_alone(self):
         root = self.fonts()
         head = self.head(root)

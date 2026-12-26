@@ -35,13 +35,16 @@ def _index_lines(root: str, path: str) -> List[str]:
     return lines
 
 
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")  # text between backticks on one line is no fence
+
+
 def strip_code(text: str) -> str:
     out, fence = [], None
     for line in text.split("\n"):
         stripped = line.lstrip()
         if fence is None:
-            m = re.match(r"(`{3,}|~{3,})", stripped)
-            if m and len(line) - len(stripped) <= 3:
+            m = FENCE_OPEN.match(line)
+            if m:
                 fence = m.group(1)
                 out.append("")
                 continue
@@ -278,7 +281,6 @@ def check_adr_cites(ctx) -> List[Finding]:
 README = "README.md"
 README_MAX_LINES = 100
 LICENSE_FILES = ("LICENSE", "LICENSE.md", "LICENSE.txt")
-FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")  # text between backticks on one line is no fence
 THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)")
 HTML_IMAGE = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)", re.I)

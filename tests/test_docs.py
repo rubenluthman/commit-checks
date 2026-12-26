@@ -51,6 +51,12 @@ class LinkTests(Base):
         self.assertPasses(r.run("verify"))
         self.assertPasses(r.run("pre-commit"))
 
+    def test_code_between_backticks_on_one_line_hides_no_link_below_it(self):
+        for code in ("```foo``` is inline code.", "  ```git mv```"):
+            with self.subTest(code=code):
+                self.assertBlocks(self.md(code + "\n\n[x](nope.md)\n").run("verify"), "FAIL links: docs/a.md")
+                self.assertPasses(self.md(code + "\n\n[x](b.md)\n").run("verify"))
+
     def test_odd_file_names_resolve(self):
         r = self.repo()
         r.stage("docs/åäö fil.md", "x\n")

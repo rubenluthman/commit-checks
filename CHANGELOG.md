@@ -2,6 +2,9 @@
 
 ## [0.15.3] - Unreleased
 
+- **`links`:** a broken link below a line that starts with inline code in three backticks is found again; such a line no longer counts as the start of a code block.
+- **`roll-out`:** when a run stops before it edits a pip pin, its undo no longer installs the old release again.
+
 ## [0.15.2] - 2026-12-26
 
 - **Checks:** an error about the private-names list gives the [number of the line](docs/settings.md#private-names) and never quotes the list, and a list that is not UTF-8 exits 2.

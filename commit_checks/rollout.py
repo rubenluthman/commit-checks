@@ -600,6 +600,8 @@ def _rollback(name: str, root: str, data: dict, run: "Run", aside: Optional[str]
         if stuck:
             problems.append(stuck + MODULES_WARNING)
         for package, rel in reinstall or []:  # after the restore: the file names the old release again
+            if rel not in files:
+                continue  # the run stopped before it edited this pin, so nothing of the new release was installed
             why = _reinstall(name, root, package, rel, run)
             if why:
                 problems.append(why)
