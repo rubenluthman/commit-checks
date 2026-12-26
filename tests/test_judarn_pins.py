@@ -425,6 +425,25 @@ class TestCombined(JudarnBase):
                          ["Package.resolved", "Package.swift", "package-lock.json", "package.json"])
 
 
+class TestLongerName(JudarnBase):
+    """A Swift package whose repository name only starts with the target's name is another package."""
+
+    LONGER = MANIFEST.replace("acme/judarn", "acme/judarn-icons")
+
+    def test_it_keeps_its_version_when_the_target_moves_in_another_form(self):
+        root = self.app("site", {"package.json": PACKAGE_JSON % "1.0.0", "package-lock.json": LOCK % "1.0.0",
+                                 "Package.swift": self.LONGER % 'exact: "0.3.0"'})
+        self.assertPasses(self.go("judarn", "v1.1.0", "--apply"))
+        self.assertEqual(read(os.path.join(root, "package.json")), PACKAGE_JSON % "1.1.0")
+        self.assertEqual(read(os.path.join(root, "Package.swift")), self.LONGER % 'exact: "0.3.0"')
+
+    def test_it_does_not_block_the_target_in_the_same_manifest(self):
+        both = MANIFEST.replace("    // pinned\n", '    .package(url: "https://github.com/acme/judarn-icons.git", exact: "0.3.0"),\n')
+        root = self.app("mac", {"Package.swift": both % 'exact: "1.0.0"', "Package.resolved": RESOLVED % ("0" * 40, "1.0.0")})
+        self.assertPasses(self.go("judarn", "v1.1.0", "--apply"))
+        self.assertEqual(read(os.path.join(root, "Package.swift")), both % 'exact: "1.1.0"')
+
+
 class TestProblemNotes(JudarnBase):
     """roll-out prints the reader's problems as `PROBLEM` notes, worded as `pins` words them, and never says one twice."""
     CHECK = ""

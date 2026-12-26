@@ -259,7 +259,7 @@ def forms_for(name: str, label: str) -> SimpleNamespace:
             args = text[open_at + 1:close_at]
             if re.search(r'path:\s*"[^"]*' + LOCAL_NAME + '"', args, re.I):
                 local = True
-            elif re.search(REMOTE, args):
+            elif re.search(REMOTE + '"', args):  # the closing quote: a longer name is another package
                 remote.append((open_at + 1, close_at, args))
         return remote, local
 
