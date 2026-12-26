@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.15.3] - Unreleased
+
 ## [0.15.2] - 2026-12-26
 
 - **Checks:** an error about the private-names list gives the [number of the line](docs/settings.md#private-names) and never quotes the list, and a list that is not UTF-8 exits 2.
