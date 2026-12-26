@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from typing import List, Optional
@@ -45,6 +46,10 @@ USAGE = """usage: commit-checks MODE
                         with --since, judge every commit in BASE..TIP (TIP defaults to HEAD) instead
 """
 ZERO = "0" * 40
+
+
+# The two lines Git writes above the diff in `git commit -v`, after its comment character; it drops all from the first on.
+VERBOSE_DIFF = re.compile(r"^\S+ -{24} >8 -{24}\n\S+ Do not modify or remove the line above\.\n", re.M)
 
 
 def report(findings: List[Finding]) -> None:
@@ -156,7 +161,7 @@ def _run(argv: List[str]) -> int:
         if len(argv) != 2 or not os.path.isfile(argv[1]):
             raise CheckError("commit-msg needs the message file")
         with open(argv[1], encoding="utf-8", errors="surrogateescape") as fh:
-            text = fh.read()
+            text = VERBOSE_DIFF.split(fh.read(), maxsplit=1)[0]
         findings = checks.run_mode(mode, checks.Context(root, conf, "message", message=text))
     elif mode == "pre-push":
         stdin_text = sys.stdin.read()

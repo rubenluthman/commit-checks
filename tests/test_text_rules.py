@@ -23,6 +23,19 @@ class HomePathTests(Base):
         r.write("MSG", "fix: moved %s\n" % home_path())
         self.assertBlocks(r.run("commit-msg", r.path("MSG")), "home-paths")
 
+    SCISSORS = "# ------------------------ >8 ------------------------\n"
+
+    def test_the_diff_that_git_commit_verbose_shows_is_not_the_message(self):
+        """Git cuts it off itself, after the hook has run; the staged text is the pre-commit hook's to check."""
+        diff = "# Do not modify or remove the line above.\n# Everything below it will be ignored.\ndiff --git a/a.md b/a.md\n-path: %s\n" % home_path()
+        r = self.repo()
+        r.write("MSG", "docs: drop the path\n" + self.SCISSORS + diff)
+        self.assertPasses(r.run("commit-msg", r.path("MSG")))
+        r.write("MSG", "docs: drop %s\n" % home_path() + self.SCISSORS + diff)
+        self.assertBlocks(r.run("commit-msg", r.path("MSG")), "home-paths")
+        r.write("MSG", "docs: a line that is not Git's own\n\n" + self.SCISSORS + "path: %s\n" % home_path())
+        self.assertBlocks(r.run("commit-msg", r.path("MSG")), "home-paths")
+
     def test_placeholders_and_ci_paths_pass(self):
         r = self.repo()
         r.stage("a.md", "/Use" + "rs/runner/work and /hom" + "e/runner/x and /Use" + "rs/name/x and a Users folder\n")
