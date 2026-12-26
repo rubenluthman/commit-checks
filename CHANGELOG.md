@@ -2,9 +2,13 @@
 
 ## [0.15.2] - Unreleased
 
-- An error about the private-names list gives the [number of the line](docs/settings.md#private-names) the scanner cannot read and never quotes the list, and `pre-push` checks the message and the tagger's address of each [annotated tag](docs/checks.md#how-text-is-scanned).
-- `roll-out` never pushes, undoes or commits what another session does [in the same checkout](docs/commands.md#rolling-out-a-release) during a run. It leaves alone a Swift package whose name only starts with the moved one's, and handles an npm pin without a lockfile and an update that changes only docs.
-- `pre-commit` scans a moved file in full, `docs-only` counts code that is only staged, `commit-msg` ignores the diff of `git commit -v`, and `adr-format` ignores headings in code fences.
+- **Checks:** an error about the private-names list gives the [number of the line](docs/settings.md#private-names) and never quotes the list, and a list that is not UTF-8 exits 2.
+- **Checks:** `pre-push` reads the message and the tagger's address of each [annotated tag](docs/checks.md#how-text-is-scanned), `pre-commit` scans a moved file in full, and `docs-only` counts code that is only staged.
+- **Checks:** `commit-msg` ignores the diff of `git commit -v`, `adr-format` ignores headings in code fences, and inline code in three backticks no longer opens a fence.
+- **Test gate:** a push to the default branch runs the tests [for all that branch lacks](docs/commands.md#the-test-gate) on the remote, also when the commits are already on another branch there.
+- **`roll-out`:** it never pushes, undoes or commits what another session does [in the same checkout](docs/commands.md#rolling-out-a-release), an edit to a pin file included, and waits while another commit holds the index.
+- **`roll-out`:** a pin commit that is not on `origin` is `UNPUSHED` and exits 1, a pin commit that holds any other file is refused, and a stop signal ends the run even when the undo fails.
+- **`roll-out`:** it leaves alone a Swift package whose name only starts with the moved one's, and handles an npm pin without a lockfile and an update that changes only docs.
 
 ## [0.15.1] - 2026-12-26
 
