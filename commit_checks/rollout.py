@@ -415,19 +415,54 @@ def _reinstall(name: str, root: str, package: str, rel: str, run: "Run") -> Opti
     return None
 
 
-def _rollback(name: str, root: str, start: str, default: str, collab: bool, run: "Run", aside: Optional[str] = None,
-              had: bool = True, reinstall: Optional[List[List[str]]] = None) -> Optional[str]:
-    """Undo everything the run did here. The repository was clean when the run began. Returns why something installed
-    could not be put back, with what to do about it, or None. `reinstall` holds [package, file] pairs."""
+def _ours(root: str, data: dict, tip: str) -> bool:
+    """Whether every commit from the run's start to `tip` is the run's own and on no remote."""
+    start, subjects = data["start"], set(data["subjects"])
+    ignored = "refs/remotes/origin/" + PR_BRANCH if data["collab"] else None  # a pushed pull-request branch is only noted
+    if _git(root, "merge-base", "--is-ancestor", start, tip, ok=(0, 1)).returncode != 0:
+        return False
+    for line in _git(root, "rev-list", "--parents", "%s..%s" % (start, tip)).stdout.decode().splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            return False  # a merge, or a root commit
+        if _git(root, "log", "-1", "--format=%s", fields[0]).stdout.decode().strip() not in subjects:
+            return False
+        remote = _git(root, "for-each-ref", "--contains", fields[0], "--format=%(refname)", "refs/remotes").stdout.decode().split()
+        if [r for r in remote if r != ignored]:
+            return False
+    return True
+
+
+def _branch_exists(root: str, branch: str) -> bool:
+    return _git(root, "show-ref", "--verify", "-q", "refs/heads/" + branch, ok=(0, 1)).returncode == 0
+
+
+def _rollback(name: str, root: str, data: dict, run: "Run", aside: Optional[str] = None, had: bool = True,
+              reinstall: Optional[List[List[str]]] = None) -> Optional[str]:
+    """Undo everything the run did here, and nothing else. The repository was clean when the run began, but another
+    session may have committed, staged or edited since: a branch moves back only over the run's own commits, and only
+    the files the run edits are restored. `data` is the run record. Returns what could not be undone, with what to do
+    about it, or None. `reinstall` holds [package, file] pairs."""
+    start, default, collab, files = data["start"], data["default"], data["collab"], data["files"]
     with _signals_ignored():
-        _git(root, "reset", "-q", "--hard", start)
-        if collab and current_branch(root) != default:
-            _git(root, "checkout", "-q", default)
-        if collab:
-            _git(root, "branch", "-q", "-D", PR_BRANCH, ok=(0, 1))
+        problems = []
+        ours = current_branch(root) in ((default, PR_BRANCH) if collab else (default,)) and _ours(root, data, "HEAD")
+        if ours and _git(root, "rev-parse", "HEAD").stdout.decode().strip() != start:
+            _git(root, "reset", "-q", "--soft", start)
+        _git(root, "checkout", "-q", "HEAD", "--", *files)
+        if not ours and _git(root, "diff", "--quiet", start, "HEAD", "--", *files, ok=(0, 1)).returncode != 0:
+            problems.append("another session's commits are kept and the new pin is among them; check %s by hand" % ", ".join(files))
+        if collab and ours:
+            if current_branch(root) != default:
+                _git(root, "checkout", "-q", default)
+            if _branch_exists(root, PR_BRANCH) and _ours(root, data, PR_BRANCH):
+                _git(root, "branch", "-q", "-D", PR_BRANCH)
+        if collab and _branch_exists(root, PR_BRANCH):
+            problems.append("%s holds commits this run did not make; check it by hand" % PR_BRANCH)
         stuck = _restore_modules(root, aside, had)
-        problems = [stuck + MODULES_WARNING] if stuck else []
-        for package, rel in reinstall or []:  # after the reset: the file names the old release again
+        if stuck:
+            problems.append(stuck + MODULES_WARNING)
+        for package, rel in reinstall or []:  # after the restore: the file names the old release again
             why = _reinstall(name, root, package, rel, run)
             if why:
                 problems.append(why)
@@ -492,32 +527,16 @@ class RunRecord:
 def _restorable(root: str, data: dict) -> bool:
     """True only when the repository is in a shape roll-out alone could have left."""
     start, default, collab = data["start"], data["default"], data["collab"]
-    files, subjects = set(data["files"]), set(data["subjects"])
+    files = set(data["files"])
     if not (isinstance(start, str) and isinstance(default, str) and isinstance(collab, bool)):
         return False
     if _git(root, "cat-file", "-e", start + "^{commit}", ok=(0, 1, 128)).returncode != 0:
         return False
     if current_branch(root) not in ((default, PR_BRANCH) if collab else (default,)):
         return False
-    ignored = "refs/remotes/origin/" + PR_BRANCH if collab else None  # a pushed pull-request branch is only noted
-
-    def ours(tip: str) -> bool:
-        if _git(root, "merge-base", "--is-ancestor", start, tip, ok=(0, 1)).returncode != 0:
-            return False
-        for line in _git(root, "rev-list", "--parents", "%s..%s" % (start, tip)).stdout.decode().splitlines():
-            fields = line.split()
-            if len(fields) != 2:
-                return False  # a merge, or a root commit
-            if _git(root, "log", "-1", "--format=%s", fields[0]).stdout.decode().strip() not in subjects:
-                return False
-            remote = _git(root, "for-each-ref", "--contains", fields[0], "--format=%(refname)", "refs/remotes").stdout.decode().split()
-            if [r for r in remote if r != ignored]:
-                return False
-        return True
-
-    if not ours("HEAD"):
+    if not _ours(root, data, "HEAD"):
         return False
-    if collab and _git(root, "show-ref", "--verify", "-q", "refs/heads/" + PR_BRANCH, ok=(0, 1)).returncode == 0 and not ours(PR_BRANCH):
+    if collab and _branch_exists(root, PR_BRANCH) and not _ours(root, data, PR_BRANCH):
         return False
     status = _git(root, "status", "--porcelain=v1", "-z").stdout
     for entry in gitutil.split_z(status):
@@ -583,7 +602,7 @@ def settle_record(entry: Dict[str, str], run: Run) -> Optional[Result]:
         if (not (aside is None or isinstance(aside, str)) or not isinstance(had, bool) or not isinstance(reinstall, list)
                 or not all(isinstance(r, list) and len(r) == 2 and r[0] in PIN_TYPES and isinstance(r[1], str) for r in reinstall)):
             return Result(name, "blocked", "the run record left here cannot be read; " + hand)
-        stuck = _rollback(name, root, data["start"], data["default"], data["collab"], run, aside, had, reinstall)
+        stuck = _rollback(name, root, data, run, aside, had, reinstall)
         if stuck:
             return Result(name, "blocked", "undid an earlier run's edits, but " + stuck)
         notes = []
@@ -839,7 +858,7 @@ def _apply(entry: dict, root: str, updates: List[Planned], run: Run, default: st
         data["had_modules"] = os.path.lexists(os.path.join(root, "node_modules"))
     record = RunRecord.create(root, data)
     try:
-        return _apply_recorded(entry, root, updates, run, default, collab, verb, notes, start, paths, record, aside,
+        return _apply_recorded(entry, root, updates, run, default, collab, verb, notes, data, record, aside,
                                bool(data.get("had_modules", True)), reinstall)
     finally:
         record.close()
@@ -865,10 +884,19 @@ def _verification_plan(entry: dict, updates: List[Planned], paths: List[str],
     return False, [(n, checks[n]) for n in others]
 
 
+def _tip(root: str, branch: str) -> Optional[str]:
+    """The commit checked out, or None when another branch than `branch` is."""
+    return _git(root, "rev-parse", "HEAD").stdout.decode().strip() if current_branch(root) == branch else None
+
+
+def _moved_text(branch: str) -> str:
+    return "%s moved during the run (another session works here); nothing was pushed and its work is kept; run it again" % branch
+
+
 def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, default: str, collab: bool, verb: str,
-                    notes: List[str], start: str, paths: List[str], record: RunRecord, aside: Optional[str] = None,
+                    notes: List[str], data: dict, record: RunRecord, aside: Optional[str] = None,
                     had: bool = True, reinstall: Optional[List[List[str]]] = None) -> Result:
-    name = entry["name"]
+    name, paths = entry["name"], data["files"]
     failure: Optional[Result] = None
     phase = "edit"
     have_loader = os.path.isfile(os.path.join(root, LOADER_FILE))
@@ -914,13 +942,17 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             notes = notes + ["no %s; only the commit hooks checked this" % VERIFY_SCRIPT]
         phase = "commit"
         if failure is None:
+            branch, tip = PR_BRANCH if collab else default, data["start"]
             _git(root, "reset", "-q", "HEAD", "--", *paths)
             # A pin that wraps the verify script commits first: the hooks already run the new release, which refuses the
             # old shape in any commit made before the wrapped script is in.
             for ptype, target, pin in sorted(updates, key=lambda u: VERIFY_SCRIPT not in u[2].files):
                 message = ["-m", ptype.subject(target.tag)] + (["-m", pin.body] if pin.body else [])
-                _git(root, "add", "--", *sorted(pin.files))
-                code, output, late, waited = _watched(["git", "commit", "-q"] + message, root, run.log_path(name),
+                if _tip(root, branch) != tip:
+                    failure = Result(name, "blocked", _moved_text(branch), notes)
+                    break
+                # By name: whatever another session staged during the run stays out of the commit.
+                code, output, late, waited = _watched(["git", "commit", "-q"] + message + ["--"] + sorted(pin.files), root, run.log_path(name),
                                                       run.verify_timeout, run.wait_stale, gitutil.clean_env())
                 run.add_waited(name, waited)
                 if late:
@@ -935,6 +967,11 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
                 if not pin.committed(root, "HEAD"):
                     failure = Result(name, "blocked", "the new commit does not contain the new pin; files restored", notes)
                     break
+                made = _tip(root, branch)
+                if not made or _git(root, "log", "-1", "--format=%P", made).stdout.decode().strip() != tip:
+                    failure = Result(name, "blocked", _moved_text(branch), notes)
+                    break
+                tip = made
         if failure is None:
             if aside and os.path.lexists(aside):  # the new install passed everything; the old one is no longer needed
                 try:
@@ -946,7 +983,7 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             if _git(root, "status", "--porcelain").stdout.strip():
                 notes = notes + ["the repository is not clean after the run; check it by hand"]
     except BaseException as exc:
-        stuck = _rollback(name, root, start, default, collab, run, aside, had, reinstall)
+        stuck = _rollback(name, root, data, run, aside, had, reinstall)
         if stuck:  # the record stays: the next run looks again
             _stopped(exc, "edits undone, but " + stuck)
         else:
@@ -954,22 +991,22 @@ def _apply_recorded(entry: dict, root: str, updates: List[Planned], run: Run, de
             _stopped(exc, "verification stopped, edits undone" if phase == "verify" else "edits undone")
         raise
     if failure is not None:
-        stuck = _rollback(name, root, start, default, collab, run, aside, had, reinstall)
+        stuck = _rollback(name, root, data, run, aside, had, reinstall)
         if stuck:
             failure.detail += "; " + stuck
             if failure.status in OK:  # a restore that failed needs a look, whatever stopped the move
                 failure.status = "blocked"
         if _git(root, "status", "--porcelain").stdout.strip():
-            failure.detail += "; WARNING: the repository is still not clean"  # the record stays: the next run looks again
-        elif not stuck:
+            failure.detail += "; WARNING: the repository is not clean: it holds changes roll-out did not make"
+        if not stuck:
             record.remove()
         return failure
     if not run.push:
         record.remove()
         return Result(name, "updated", verb + (", committed on %s, not pushed" % PR_BRANCH if collab else ", not pushed"), notes)
     try:  # a stop from here on leaves the commits and the record: the next run sees whether the push landed
-        result = (_open_pull_request(name, root, updates, default, verb, notes, run) if collab
-                  else _push(name, root, default, verb, notes, run))
+        result = (_open_pull_request(name, root, tip, updates, default, verb, notes, run) if collab
+                  else _push(name, root, tip, default, verb, notes, run))
     except SendStopped as exc:  # the record stays: the next run checks the commits against origin
         return Result(name, "blocked", str(exc), notes)
     except BaseException as exc:
@@ -995,17 +1032,18 @@ def _send(name: str, root: str, argv: List[str], env: Optional[dict], run: Run, 
     return code, output
 
 
-def _push(name: str, root: str, default: str, verb: str, notes: List[str], run: Run) -> Result:
-    code, output = _send(name, root, ["git", "push", "-q", "origin", "HEAD:refs/heads/" + default], gitutil.clean_env(),
+def _push(name: str, root: str, tip: str, default: str, verb: str, notes: List[str], run: Run) -> Result:
+    # The run's own last commit, not HEAD: another session may have committed on top of it by now.
+    code, output = _send(name, root, ["git", "push", "-q", "origin", "%s:refs/heads/%s" % (tip, default)], gitutil.clean_env(),
                          run, "committed", "git push")
     if code != 0:
         return Result(name, "blocked", "committed, but the push failed", [_tail(output)] + notes)
     return Result(name, "updated", verb + ", pushed", notes)
 
 
-def _open_pull_request(name: str, root: str, updates: List[Planned], default: str, verb: str, notes: List[str],
-                       run: Run) -> Result:
-    code, output = _send(name, root, ["git", "push", "-q", "origin", "%s:refs/heads/%s" % (PR_BRANCH, PR_BRANCH)],
+def _open_pull_request(name: str, root: str, tip: str, updates: List[Planned], default: str, verb: str,
+                       notes: List[str], run: Run) -> Result:
+    code, output = _send(name, root, ["git", "push", "-q", "origin", "%s:refs/heads/%s" % (tip, PR_BRANCH)],
                          gitutil.clean_env(), run, "committed", "git push")
     if code != 0:
         return Result(name, "blocked", "committed on %s, but the push failed" % PR_BRANCH, [_tail(output)] + notes)
