@@ -52,6 +52,11 @@ def load(required: bool) -> List[str]:
     return names
 
 
+def entry_numbers(lines: List[str]) -> List[int]:
+    """Where these lines stand in the list, so that a message can point at a line without quoting it."""
+    return [number for number, line in enumerate(load(required=False), 1) if line in lines]
+
+
 def for_repository(settings) -> List[str]:
     """The list for one repository: without the lines that match its whole own name (settings `own_name`).
 

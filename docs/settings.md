@@ -78,7 +78,7 @@ It fails when a key in code is in no list, when a `live` key is no longer in cod
 
 ## Private names
 
-One regular expression per line, case-insensitive, `#` for comments. The list lives outside every repository: `~/.config/commit-checks/private-names` on a developer machine, or the `COMMIT_CHECKS_PRIVATE_NAMES` secret in CI. A public or going-public repository fails when the list is missing or empty.
+One regular expression per line in Go's RE2 syntax (no lookahead, no backreference), case-insensitive, `#` for comments. A line the scanner cannot read stops every scan with an error that gives the line's place in the list, comments and blank lines not counted, and never quotes it. The list lives outside every repository: `~/.config/commit-checks/private-names` on a developer machine, or the `COMMIT_CHECKS_PRIVATE_NAMES` secret in CI. A public or going-public repository fails when the list is missing or empty.
 
 ### A repository's own name
 

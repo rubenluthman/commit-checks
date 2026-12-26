@@ -11,9 +11,9 @@ import os
 import re
 import subprocess
 import tempfile
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from . import gitutil, rules, tools
+from . import gitutil, names, rules, tools
 from .errors import CheckError, Finding
 
 BETTERLEAKS_VERSION = tools.BETTERLEAKS_VERSION
@@ -60,6 +60,38 @@ def _read_report(path: str) -> List[dict]:
     return entries
 
 
+def _probe(exe: str, private_names: Optional[List[str]], timeout: int) -> Tuple[bool, str]:
+    """(whether the scanner takes a configuration with these names, what it said), on an empty input."""
+    with tempfile.TemporaryDirectory(prefix="commit-checks-probe-") as tmp:
+        config = os.path.join(tmp, "config.toml")
+        with open(config, "w", encoding="utf-8") as fh:
+            fh.write(rules.build_config(private_names, "package"))
+        cmd = [exe, "stdin", "--config", config, "-o", os.path.join(tmp, "report.json"), "--log-level", "warn", "--silent",
+               "--no-banner", "--no-color"]
+        try:
+            proc = subprocess.run(cmd, cwd=tmp, input=b"", capture_output=True, timeout=timeout, env=gitutil.clean_env())
+        except (OSError, subprocess.TimeoutExpired):
+            return False, "it could not be run again to find out why"
+        return proc.returncode == 0, proc.stderr.decode("utf-8", "replace").strip()
+
+
+def _printable(said: str, exe: str, private_names: Optional[List[str]], timeout: int) -> str:
+    """What a failed scan said, when it is safe to print. A scanner that cannot read its configuration quotes the
+    whole private-names rule, so with names in the configuration its words are shown only once it is known to load.
+    A list the scanner refuses is an error that names the lines by number."""
+    if not private_names:
+        return said
+    if _probe(exe, private_names, timeout)[0]:
+        return said if rules.PRIVATE_NAME not in said else "its message is left out, because it may quote the private-names list"
+    works, without_names = _probe(exe, None, timeout)
+    if not works:
+        return without_names
+    refused = names.entry_numbers([n for n in private_names if not _probe(exe, [n], timeout)[0]])
+    which = "entry " + ", ".join(str(n) for n in refused) if refused else "an entry"
+    raise CheckError("the scanner cannot read the private-names list: %s is not a regular expression it takes "
+                     "(Go's RE2 syntax, which has no lookahead and no backreference)" % which)
+
+
 def run_betterleaks(kind: str, target: Optional[str], cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]] = None,
                     profile: str = "package", stdin: Optional[bytes] = None) -> List[dict]:
     """Run one scan. kind is 'fs', 'git' or 'stdin'. Returns raw report entries (possibly none)."""
@@ -67,6 +99,7 @@ def run_betterleaks(kind: str, target: Optional[str], cwd: str, private_names: O
     if kind == "fs" and not os.path.isdir(target or ""):
         raise CheckError("scan target is missing: %s" % target)
     timeout = timeout_seconds()
+    in_config = private_names if profile == "package" else None  # the default profile's configuration holds no name
     with tempfile.TemporaryDirectory(prefix="commit-checks-") as tmp:
         config = os.path.join(tmp, "config.toml")
         with open(config, "w", encoding="utf-8") as fh:
@@ -83,11 +116,11 @@ def run_betterleaks(kind: str, target: Optional[str], cwd: str, private_names: O
         rc = proc.returncode
         err = proc.stderr.decode("utf-8", "replace")
         if rc not in (0, LEAKS_EXIT):
-            raise CheckError("betterleaks failed (exit %d): %s" % (rc, err.strip()[-300:]))
+            raise CheckError("betterleaks failed (exit %d): %s" % (rc, _printable(err, exe, in_config, timeout).strip()[-300:]))
         # Skipped blobs, archives and tree budgets show only as a warning here, so any other line is an error.
         for line in err.splitlines():
             if line.strip() and not LEAKS_LINE.match(line.strip()):
-                raise CheckError("betterleaks said something unexpected: %s" % line.strip()[:300])
+                raise CheckError("betterleaks said something unexpected: %s" % _printable(line, exe, in_config, timeout).strip()[:300])
         entries = _read_report(report)
         if rc == 0 and entries:
             raise CheckError("betterleaks reported findings but exited cleanly")

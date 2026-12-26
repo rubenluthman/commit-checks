@@ -2,6 +2,8 @@
 
 ## [0.15.2] - Unreleased
 
+- A line of the private-names list that the scanner cannot read is named by its [number in the list](docs/settings.md#private-names). The error no longer quotes the list, which a public CI log would show.
+
 ## [0.15.1] - 2026-12-26
 
 - The `links`, `adr-format` and `settings-keys` checks read all their files with one Git call instead of one for each file, so a commit in a repository with many documents takes seconds less.

@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 
-from support import Base, env_for, email, home_path, conflict_marker
+from support import Base, conflict_marker, email, env_for, fake_scanner, fake_tools_dir, home_path
 
 
 class HomePathTests(Base):
@@ -131,6 +131,35 @@ class PrivateNameTests(Base):
         r.stage("a.md", "the zebra" + "foo project\n")
         proc = r.run("ci", env={"COMMIT_CHECKS_PRIVATE_NAMES": "zebra" + "foo\n"})
         self.assertNotIn("zebra" + "foo", (proc.stdout + proc.stderr).lower())
+
+    def _refused(self, lines):
+        """Every way a scan can read the list, with these lines in it. The scanner refuses the last one."""
+        r = self.repo(visibility="public", commit_first=True)
+        with open(r.names_file, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.stage("a.md", "x\n")
+        r.write("MSG", "docs: x\n")
+        out = [r.run("pre-commit", use_names=True), r.run("commit-msg", r.path("MSG"), use_names=True), r.run("verify", use_names=True),
+               r.run("history", use_names=True), r.run("ci", env={"COMMIT_CHECKS_PRIVATE_NAMES": "\n".join(lines)})]
+        out.append(r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (r.commit("docs: x"), base)))
+        return out
+
+    def test_a_line_the_scanner_refuses_is_named_by_number_and_no_name_is_printed(self):
+        for bad in ("(?!not)okapi" + "baz", "(okapi" + "baz", "okapi" + "baz\U0001F600"):  # a lookahead, a typo, a letter TOML cannot escape
+            for proc in self._refused(["# names", "zebra" + "foo", "quux" + "bar", bad]):
+                self.assertErrors(proc, "entry 3 is not a regular expression it takes")
+                for name in ("zebra" + "foo", "quux" + "bar", "okapi" + "baz"):
+                    self.assertNotIn(name, (proc.stdout + proc.stderr).lower())
+
+    def test_a_scanner_that_fails_for_another_reason_still_says_why(self):
+        r = self.repo(visibility="public")
+        r.stage("a.md", "x\n")
+        for body, said in ((fake_scanner(stderr="WRN skipped blob over the size limit"), "unexpected: WRN skipped blob"),
+                           (fake_scanner(stderr="disk full", exit_code=1), "betterleaks failed (exit 1): disk full")):
+            tools = fake_tools_dir(body)
+            self.addCleanup(shutil.rmtree, tools, True)
+            self.assertErrors(r.run("pre-commit", use_names=True, env={"COMMIT_CHECKS_TOOLS_DIR": tools}), said)
 
     def test_a_broken_pattern_is_an_error(self):
         r = self.repo(visibility="public")
