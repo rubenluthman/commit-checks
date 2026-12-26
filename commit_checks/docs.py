@@ -199,14 +199,14 @@ def check_adr_format(ctx) -> List[Finding]:
             errors.append("%s: Retired is not a status; delete the record instead (Git keeps it)" % label)
         elif not sm:
             errors.append("%s: second line must be \"Status: Active · YYYY-MM-DD\"" % label)
-        found = [l for l in lines if l.startswith("## ")]
-        if found != HEADINGS:
+        found = [(number - 1, l) for number, l in _outside_code(lines) if l.startswith("## ")]
+        if [l for _i, l in found] != HEADINGS:
             errors.append("%s: headings must be exactly Decision, Why, What we gave up, Revisit if, in that order" % label)
         for heading in HEADINGS:
-            if heading not in lines:
+            start = next((i for i, l in found if l == heading), None)
+            if start is None:
                 continue
-            start = lines.index(heading)
-            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+            end = next((i for i, _l in found if i > start), len(lines))
             if not any(l.strip() for l in lines[start + 1:end]):
                 errors.append("%s: \"%s\" is empty" % (label, heading[3:]))
         adrs.append({"id": adr_id, "file": name, "title": title or "", "status": "Active" if sm else ""})

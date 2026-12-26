@@ -181,6 +181,14 @@ class AdrTests(Base):
         r.stage("docs/adr/" + fname(1), text)
         self.assertAdr(r, "headings must be exactly")
 
+    def test_a_heading_inside_a_code_fence_is_not_a_heading(self):
+        r = self.adrs(1)
+        fenced = "```markdown\n## [1.0.0] - 2026-01-01\n\n## Why\n```"
+        r.stage("docs/adr/" + fname(1), record(1, body=fenced))
+        self.assertPasses(r.run("verify"))
+        r.stage("docs/adr/" + fname(1), record(1, body=fenced).replace("## Why\n\nBecause.\n\n", ""))
+        self.assertAdr(r, "headings must be exactly")
+
     def test_an_empty_section_fails(self):
         r = self.adrs(1)
         r.stage("docs/adr/" + fname(1), record(1).replace("Because.", ""))

@@ -7,6 +7,7 @@
 - `pre-commit` scans a moved file in full, so an `allow` entry for the old path is missed at the commit and not first in CI.
 - `commit-msg` leaves out the diff that `git commit -v` shows below the message, so a commit that removes a home path passes.
 - `docs-only` counts code that is staged but set back on disk.
+- `adr-format` reads no heading inside a code fence.
 - `roll-out` keeps what another session commits, stages or edits in the same checkout during a run: it never pushes or undoes it, and stops with `BLOCKED` when the branch [has moved](docs/commands.md#rolling-out-a-release).
 - `roll-out` leaves a Swift package alone when its repository name only starts with the name of the package it moves, and reports an npm consumer without a `package-lock.json` that already pins the release as `CURRENT`.
 
