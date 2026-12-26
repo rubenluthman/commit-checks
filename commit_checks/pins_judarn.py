@@ -122,7 +122,7 @@ class NpmJudarnPin:
             return Pin("manual", spec, notes=['range "%s" in package.json, not an exact version; edit it by hand' % spec])
         lock_text = _read_tracked(root, NpmPin.LOCK)
         locked = _lock_version(lock_text, NPM_PACKAGE)
-        if spec == want and locked == want:
+        if spec == want and (locked == want or lock_text is None):
             return Pin("current", spec)
         if not npm_published(NPM_PACKAGE, want, target.repo):
             blocked = Pin("blocked", spec, notes=[])

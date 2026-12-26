@@ -109,6 +109,15 @@ class TestNpmPin(JudarnBase):
         self.assertIn("CURRENT", proc.stdout)
         self.assertUntouched(root, head)
 
+    def test_current_without_a_lockfile(self):
+        root = self.app("web", self.files("1.1.0", lock=False))
+        head = self.head(root)
+        for flags in ((), ("--apply",)):
+            proc = self.go("judarn", "v1.1.0", *flags)
+            self.assertPasses(proc)
+            self.assertIn("CURRENT", proc.stdout)
+            self.assertUntouched(root, head)
+
     def test_range_is_noted_never_edited(self):
         root = self.app("web", {"package.json": PACKAGE_JSON % "^1.0.0"})
         head = self.head(root)

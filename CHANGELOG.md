@@ -3,7 +3,7 @@
 ## [0.15.2] - Unreleased
 
 - A line of the private-names list that the scanner cannot read is named by its [number in the list](docs/settings.md#private-names). The error no longer quotes the list, which a public CI log would show.
-- `roll-out` leaves a Swift package alone when its repository name only starts with the name of the package it moves.
+- `roll-out` leaves a Swift package alone when its repository name only starts with the name of the package it moves, and reports an npm consumer without a `package-lock.json` that already pins the release as `CURRENT`.
 
 ## [0.15.1] - 2026-12-26
 
