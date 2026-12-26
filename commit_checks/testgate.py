@@ -11,9 +11,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import List
+from typing import List, Optional, Tuple
 
-from . import changes, gitutil
+from . import changes, gitutil, lastrun
 from .errors import CheckError, Finding
 
 KEEP = 200  # most records kept per repository
@@ -111,6 +111,27 @@ def _run_test(root: str, cmd: str) -> int:
         raise CheckError("cannot run the test command: %s" % exc)
 
 
+def ranges(root: str, conf, pushed: List[Tuple[str, str, Optional[str]]], usual: List[str]) -> List[Tuple[str, Optional[str]]]:
+    """(range, commit the push replaces) to judge for each pushed (remote ref, local sha, remote sha or None).
+    `usual` holds the ranges the scans use, which leave out what any remote has. That is not enough for the default
+    branch: a commit can reach another branch untested, from a machine without the hooks, and a fast-forward would
+    then bring it in unseen. So the default branch is judged on everything it does not hold itself yet, and first; a
+    tag or branch pushed with it at the same commit needs no second look."""
+    if not conf.data.get("test"):
+        return []
+    default = lastrun.default_branches(root, [ref for ref, _sha, _held in pushed])
+    out: List[Tuple[str, Optional[str]]] = []
+    seen = set()
+    for ref, sha, held in pushed:
+        if ref in default:
+            out.append(("%s --not %s" % (sha, held) if held else sha, held))
+            seen.add(sha)
+    for (ref, sha, _held), revspec in zip(pushed, usual):
+        if ref not in default and gitutil.run(["rev-parse", sha + "^{}"], root).stdout.decode().strip() not in seen:
+            out.append((revspec, None))
+    return out
+
+
 def check(ctx) -> List[Finding]:
     """pre-push: one pushed range (`TIP --not ...`). CI runs its own tests, so it skips this."""
     conf = ctx.settings
@@ -126,9 +147,12 @@ def check(ctx) -> List[Finding]:
         return []
     if changes.pushed_docs_only(root, conf.data, ctx.revspec):
         return []
+    if ctx.replaces and code_tree(root, conf.data, ctx.replaces) == tree:
+        return []  # the branch holds exactly this code already, such as after a merge of a docs branch that had merged it
     if code_tree(root, conf.data) != tree:
         return [Finding("test-gate", "", 0, "the pushed commit's code has not passed the tests and the working tree's code differs from it, "
-                        "so the tests cannot run on it here: run the gate on exactly that code (commit or stash the other changes)")]
+                        "so the tests cannot run on it here: commit or stash the other changes if they are yours; if another session "
+                        "works here, push from a clean worktree (git worktree add --detach FOLDER %s)" % tip[:12])]
     sys.stderr.write("commit-checks: running the test command on the pushed tree: %s\n" % cmd)
     code = _run_test(root, cmd)
     if code != 0:

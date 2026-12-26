@@ -40,6 +40,7 @@ class Context:
         self.commits = commits or []
         self._text: Optional[List[Finding]] = None
         self.archives: List[str] = []
+        self.replaces: Optional[str] = None  # test-gate: the commit the remote's default branch holds before the push
         self.taggers: List[Tuple[str, str]] = []  # source "tags": (tag name, tagger address); the messages are in `message`
         self.pushed: Optional[List[str]] = None  # pre-push: the remote refs the push updates
 

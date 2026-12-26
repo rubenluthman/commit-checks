@@ -230,6 +230,109 @@ class PrePushGateTests(GateBase):
         self.assertEqual(self.runs(), 1)  # an empty range runs nothing
 
 
+class DefaultBranchTests(GateBase):
+    """A push to the default branch is judged on all it does not hold yet, also what another remote branch has."""
+    DOCS = {"docs_only": {"paths": ["*.md"]}}
+
+    def start(self, command=None):
+        r = self.proj(command, extra=self.DOCS)
+        r.git("update-ref", "refs/remotes/origin/main", r.base)
+        return r
+
+    def on_origin(self, r, branch, sha):
+        r.git("update-ref", "refs/remotes/origin/" + branch, sha)
+
+    def assertRuns(self, proc, count):
+        self.assertPasses(proc)
+        self.assertEqual(self.runs(), count)
+
+    def test_a_fast_forward_to_a_pushed_code_branch_runs_the_tests_once(self):
+        r = self.start()
+        self.on_origin(r, "work", self.commit_file(r, "src/a.swift", "let a = 2\n"))
+        self.assertRuns(self.push(r), 1)
+        self.assertRuns(self.push(r), 1)  # recorded
+
+    def test_a_failing_command_refuses_the_fast_forward(self):
+        r = self.start("exit 3")
+        self.on_origin(r, "work", self.commit_file(r, "src/a.swift", "let a = 2\n"))
+        self.assertBlocks(self.push(r), "the test command failed (exit 3)")
+
+    def test_a_docs_commit_on_top_of_a_pushed_code_branch_runs_the_tests(self):
+        r = self.start()
+        self.on_origin(r, "work", self.commit_file(r, "src/a.swift", "let a = 2\n"))
+        self.commit_file(r, "README.md", "b\n", "docs: change")
+        self.assertRuns(self.push(r), 1)
+
+    def test_a_fast_forward_to_a_docs_branch_runs_nothing(self):
+        r = self.start()
+        self.on_origin(r, "work", self.commit_file(r, "README.md", "b\n", "docs: change"))
+        self.assertRuns(self.push(r), 0)
+
+    def test_a_docs_branch_that_merged_the_default_branch_runs_nothing(self):
+        r = self.start()
+        r.git("checkout", "-q", "-b", "docs")
+        self.commit_file(r, "README.md", "b\n", "docs: change")
+        r.git("checkout", "-q", "main")
+        code = self.commit_file(r, "src/a.swift", "let a = 2\n")
+        self.on_origin(r, "main", code)
+        r.git("checkout", "-q", "docs")
+        r.git("merge", "-q", "--no-ff", "-m", "Merge branch 'main' into docs", "main")
+        self.on_origin(r, "docs", r.git("rev-parse", "HEAD").stdout.strip())
+        self.assertRuns(self.push(r, base=code), 0)
+
+    def test_a_push_back_to_an_older_commit_runs_nothing(self):
+        r = self.start()
+        newer = self.commit_file(r, "src/a.swift", "let a = 2\n")
+        self.on_origin(r, "main", newer)
+        self.assertRuns(self.push(r, base=newer, tip=r.base), 0)
+
+    def test_a_first_push_to_an_empty_remote_runs_the_tests(self):
+        r = self.start()
+        self.on_origin(r, "main", self.commit_file(r, "src/a.swift", "let a = 2\n"))
+        self.assertRuns(self.push(r, base=ZERO), 1)
+
+    def test_another_sessions_code_refuses_and_names_a_way_out_that_works(self):
+        r = self.start()
+        tip = self.commit_file(r, "src/a.swift", "let a = 2\n")
+        self.on_origin(r, "work", tip)
+        r.write("src/draft.swift", "x\n")
+        proc = self.push(r)
+        self.assertBlocks(proc, "git worktree add --detach FOLDER " + tip[:12])
+        self.assertEqual(self.runs(), 0)
+        folder = r.root + "-clean"
+        self.addCleanup(shutil.rmtree, folder, True)
+        r.git("worktree", "add", "-q", "--detach", folder, tip[:12])
+        self.assertRuns(r.run("pre-push", env=NOCI, cwd=folder, stdin="HEAD %s refs/heads/main %s\n" % (tip, r.base)), 1)
+
+    def test_another_branch_leaves_out_what_any_remote_has(self):
+        r = self.start()
+        tip = self.commit_file(r, "src/a.swift", "let a = 2\n")
+        self.on_origin(r, "work", tip)
+        self.assertRuns(r.run("pre-push", env=NOCI, stdin="refs/heads/more %s refs/heads/more %s\n" % (tip, ZERO)), 0)
+
+    def test_the_default_branch_and_a_tag_in_one_push_run_the_tests_once(self):
+        for command, found in ((None, None), ("echo ran >> %s; exit 1" % self.marker, "1 finding(s)")):
+            r = self.start(command)
+            tip = self.commit_file(r, "src/a.swift", "let a = 2\n")
+            r.git("tag", "-a", "v9.0.0", "-m", "v9.0.0")
+            tag = r.git("rev-parse", "v9.0.0").stdout.strip()
+            before = self.runs()
+            proc = r.run("pre-push", env=NOCI, stdin="refs/tags/v9.0.0 %s refs/tags/v9.0.0 %s\nrefs/heads/main %s refs/heads/main %s\n"
+                         % (tag, ZERO, tip, r.base))
+            self.assertBlocks(proc, found) if found else self.assertPasses(proc)
+            self.assertEqual(self.runs(), before + 1)
+
+    def test_origin_head_names_the_default_branch(self):
+        """Without it, `main` and `master` count; with it, only the branch it names."""
+        r = self.start()
+        tip = self.commit_file(r, "src/a.swift", "let a = 2\n")
+        self.on_origin(r, "work", tip)
+        self.on_origin(r, "trunk", r.base)
+        r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.assertRuns(self.push(r), 0)
+        self.assertRuns(r.run("pre-push", env=NOCI, stdin="refs/heads/main %s refs/heads/trunk %s\n" % (tip, r.base)), 1)
+
+
 class PassedRecordTests(GateBase):
     def test_the_record_lives_under_the_git_dir_not_in_the_work_tree(self):
         r = self.proj()

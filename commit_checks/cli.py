@@ -182,8 +182,12 @@ def _run(argv: List[str]) -> int:
             ctx = checks.Context(root, conf, "range", revspec=revspec, message=_log_messages(root, revspec))
             findings += checks.run_mode(mode, ctx)
         if not findings:  # the tests are the slowest step: run them only when the cheap checks passed
-            for revspec in ranges:
-                findings += checks.CHECKS["test-gate"](checks.Context(root, conf, "range", revspec=revspec))
+            held = [None if line.split()[3] == ZERO else line.split()[3] for line in stdin_text.splitlines() if line.split()[1] != ZERO]
+            pushed = [(ref, sha, old) for (ref, sha), old in zip(refs, held)]
+            for revspec, replaces in testgate.ranges(root, conf, pushed, ranges):
+                ctx = checks.Context(root, conf, "range", revspec=revspec)
+                ctx.replaces = replaces
+                findings += checks.CHECKS["test-gate"](ctx)
         if refs and not findings:
             for line in lastrun.notices(root, [ref for ref, _sha in refs]):
                 sys.stderr.write(line + "\n")

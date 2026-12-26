@@ -18,7 +18,7 @@ FAILED = ("failure", "timed_out", "startup_failure")
 PASSED = ("success",)  # any other result, such as a cancelled run, says nothing about the code
 
 
-def _default_branches(root: str, refs: List[str]) -> List[str]:
+def default_branches(root: str, refs: List[str]) -> List[str]:
     """The pushed refs that are the default branch, from local data only, so a push of other branches asks nothing."""
     proc = gitutil.run(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], root, ok=(0, 1))
     named = proc.stdout.decode("utf-8", "replace").strip().replace("refs/remotes/origin/", cisecret.HEADS, 1)
@@ -45,7 +45,7 @@ def _failed_runs(repository: str, branch: str) -> List[dict]:
 def notices(root: str, refs: List[str]) -> List[str]:
     """One line for each workflow whose last finished run on the pushed default branch failed."""
     try:
-        branches = _default_branches(root, refs)
+        branches = default_branches(root, refs)
         if not branches or not gitutil.run(["ls-files", "--", ".github/workflows"], root).stdout:
             return []
         repository = cisecret._repository(root)

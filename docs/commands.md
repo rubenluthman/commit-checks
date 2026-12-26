@@ -73,13 +73,14 @@ if scripts/commit-checks docs-only; then DOCS_ONLY=1; else DOCS_ONLY=0; fi
 scripts/commit-checks passed record   # last step, after every check passed
 ```
 
-**Pushing.** After the cheap `pre-push` scans pass, each pushed range is judged on its own:
+**Pushing.** After the cheap `pre-push` scans pass, each pushed range is judged on its own. For the default branch (the one `origin/HEAD` names, or `main` and `master` without it) the range is every commit the remote's branch does not hold yet. A commit that sits on another remote branch counts too, because it may have come from a machine without the hooks, and a fast-forward would bring it in untested. For any other branch or tag, commits that some remote branch has are left out, and one pushed with the default branch at the same commit is not judged again.
 
 1. Nothing new in the range (a tag on a known commit): allowed.
 2. The pushed tip's code tree is recorded as passed: allowed, at no cost.
 3. Every commit in the range is docs by the `docs_only` setting, judged on the pushed commits and not on the working tree, so another session's unstaged edits do not count: allowed. Without a `docs_only` setting this never applies.
-4. The working tree's code tree equals the pushed tip's code tree: `test` runs from the repository root, and the push is refused if it fails. A pass is recorded. The command is run as it is, never wrapped in `heavy-run`: the `test` command handles its own heavy steps, so the machine lock is not held through its light ones.
-5. Otherwise the push is refused: the tests would run on code that is not the pushed code. Run the gate on exactly that code, or commit or stash the other changes.
+4. The default branch on the remote already holds exactly this code, such as after a merge of a docs branch that had merged it: allowed.
+5. The working tree's code tree equals the pushed tip's code tree: `test` runs from the repository root, and the push is refused if it fails. A pass is recorded. The command is run as it is, never wrapped in `heavy-run`: the `test` command handles its own heavy steps, so the machine lock is not held through its light ones.
+6. Otherwise the push is refused: the tests would run on code that is not the pushed code. Commit or stash the other changes if they are yours. If another session works in the checkout, push from a clean worktree: `git worktree add --detach FOLDER COMMIT`, then `git push origin HEAD:main` there.
 
 CI skips the gate (`CI` is set), because CI runs its own tests. `release` carries a pass from the verified tree to the release commit when `verify_commit.sh` recorded one, since that commit changes only the dated changelog heading.
 
