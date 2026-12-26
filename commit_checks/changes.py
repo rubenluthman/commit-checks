@@ -12,8 +12,10 @@ from .errors import CheckError
 def changed_files(root: str) -> List[str]:
     """Staged and unstaged tracked changes (both sides of a rename), plus untracked files that are not ignored."""
     tracked = gitutil.split_z(gitutil.run(["diff", "HEAD", "--name-only", "-z", "--no-renames"], root).stdout)
+    # Staged on its own too: a file staged and then set back on disk has no difference to HEAD there.
+    staged = gitutil.split_z(gitutil.run(["diff", "--cached", "--name-only", "-z", "--no-renames"], root).stdout)
     untracked = gitutil.split_z(gitutil.run(["ls-files", "--others", "--exclude-standard", "-z"], root).stdout)
-    return sorted(set(tracked) | set(untracked))
+    return sorted(set(tracked) | set(staged) | set(untracked))
 
 
 def is_doc(path: str, conf: Any) -> bool:

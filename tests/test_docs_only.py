@@ -84,6 +84,15 @@ class DocsOnlyTests(Base):
         r.write("src/a.swift", "let a = 3\n")
         self.assertBlocks(self.mode(r))
 
+    def test_code_staged_and_set_back_on_disk(self):
+        r = self.proj()
+        r.write("README.md", "b\n")
+        r.stage("src/a.swift", "let a = 2\n")
+        r.write("src/a.swift", "let a = 1\n")
+        p = self.mode(r)
+        self.assertBlocks(p)
+        self.assertIn("code: src/a.swift", p.stdout)
+
     def test_staged_only_and_unstaged_only(self):
         r = self.proj()
         r.stage("README.md", "b\n")
