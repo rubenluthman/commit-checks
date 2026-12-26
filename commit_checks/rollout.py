@@ -774,7 +774,8 @@ def _run_test_gate(name: str, root: str, test: str, run: Run) -> Tuple[int, str,
         run.add_waited(name, waited)
         if timed_out:
             raise VerifyTimeout(run.verify_timeout, waited, output, log, what)
-        if code == 0 and what == "passed record" and "not recorded" in output:
+        # A docs-only update needs no record: the push lets it through by the same `docs_only` rule.
+        if code == 0 and what == "passed record" and "not recorded" in output and "not recorded (docs-only: " not in output:
             return 1, output, what + " (the pass was not recorded)"
         if code != 0:
             return code, output, what

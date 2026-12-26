@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from unittest import mock
 
 from test_rollout import PACKAGE, RollOutBase, git, read, write
 
@@ -138,9 +139,30 @@ class TestGateBeforeCommit(GateFlowBase):
         self.assertUntouched(root, head)
 
 
+class TestGateOfADocsOnlyUpdate(GateFlowBase):
+    def gate(self, root, test):
+        from commit_checks import rollout
+        run = rollout.Run(True, False, os.path.join(self.tmp, "logs"))
+        os.makedirs(run.log_dir, exist_ok=True)
+        with mock.patch.dict(os.environ, {"COMMIT_CHECKS_PATH": self.pkg, "CI": ""}):
+            return rollout._run_test_gate("alpha", root, test, run)
+
+    def test_it_needs_no_record_and_a_failing_test_still_fails(self):
+        root, _counter = self.consumer("alpha", COUNT_OK)
+        data = json.loads(read(os.path.join(root, ".commit-checks.json")))
+        data["docs_only"] = {"paths": ["*.md"]}
+        write(os.path.join(root, ".commit-checks.json"), json.dumps(data, indent=2) + "\n")
+        git(root, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "chore: docs rule", "--", ".commit-checks.json")
+        write(os.path.join(root, "AGENTS.md"), AGENTS % "One more line.\n")
+        git(root, "add", "AGENTS.md")
+        code, output, _what = self.gate(root, "true")
+        self.assertIn("not recorded (docs-only: ", output)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.gate(root, "exit 3")[0], 3)
+
+
 class TestGateTimeoutNamesTheStep(GateFlowBase):
     def test_a_passed_record_past_the_limit_is_named_in_the_timeout_line(self):
-        from unittest import mock
         from commit_checks import rollout
         root = os.path.join(self.tmp, "slow")
         write(os.path.join(root, rollout.LOADER_FILE), "#!/bin/sh\nsleep 30\n")

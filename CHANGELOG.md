@@ -2,14 +2,9 @@
 
 ## [0.15.2] - Unreleased
 
-- A line of the private-names list that the scanner cannot read is named by its [number in the list](docs/settings.md#private-names). The error no longer quotes the list, which a public CI log would show.
-- `pre-push` scans the message of each [annotated tag](docs/checks.md#how-text-is-scanned) it pushes and checks the tagger's address, as it does for commits.
-- `pre-commit` scans a moved file in full, so an `allow` entry for the old path is missed at the commit and not first in CI.
-- `commit-msg` leaves out the diff that `git commit -v` shows below the message, so a commit that removes a home path passes.
-- `docs-only` counts code that is staged but set back on disk.
-- `adr-format` reads no heading inside a code fence.
-- `roll-out` keeps what another session commits, stages or edits in the same checkout during a run: it never pushes or undoes it, and stops with `BLOCKED` when the branch [has moved](docs/commands.md#rolling-out-a-release).
-- `roll-out` leaves a Swift package alone when its repository name only starts with the name of the package it moves, and reports an npm consumer without a `package-lock.json` that already pins the release as `CURRENT`.
+- An error about the private-names list gives the [number of the line](docs/settings.md#private-names) the scanner cannot read and never quotes the list, and `pre-push` checks the message and the tagger's address of each [annotated tag](docs/checks.md#how-text-is-scanned).
+- `roll-out` never pushes, undoes or commits what another session does [in the same checkout](docs/commands.md#rolling-out-a-release) during a run. It leaves alone a Swift package whose name only starts with the moved one's, and handles an npm pin without a lockfile and an update that changes only docs.
+- `pre-commit` scans a moved file in full, `docs-only` counts code that is only staged, `commit-msg` ignores the diff of `git commit -v`, and `adr-format` ignores headings in code fences.
 
 ## [0.15.1] - 2026-12-26
 
