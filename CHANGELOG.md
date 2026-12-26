@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.15.1] - Unreleased
+## [0.15.1] - 2026-12-26
 
 - The `links`, `adr-format` and `settings-keys` checks read all their files with one Git call instead of one for each file, so a commit in a repository with many documents takes seconds less.
 - `roll-out` moves a package that a pip requirements file pins to a commit between two releases, when the new release holds that commit. It installs with uv where the `venv` has no pip. See [Rolling out a release](docs/commands.md#rolling-out-a-release).
