@@ -12,7 +12,7 @@ from .errors import CheckError, Finding
 USAGE = """usage: commit-checks MODE
   pre-commit            scan what is staged (the pre-commit hook)
   commit-msg FILE       scan a commit message (the commit-msg hook)
-  pre-push              scan every pushed commit that no remote has yet (the pre-push hook; reads refs on stdin);
+  pre-push              scan every pushed commit that no remote has yet, and every pushed annotated tag (the pre-push hook; reads refs on stdin);
                         with a `test` setting, also require the pushed tree to have passed it (see `passed record`);
                         in a public repository whose workflow reads the private-names secret, require that secret;
                         a push to the default branch says when that branch's last finished CI run on GitHub failed
@@ -166,6 +166,12 @@ def _run(argv: List[str]) -> int:
         if refs:  # a push that only deletes starts no CI run
             findings += checks.CHECKS["ci-secret"](ctx)
         findings += release.check_pushed_tags(ctx, refs)
+        tags = release.pushed_tag_objects(root, refs)
+        if tags:
+            ctx = checks.Context(root, conf, "tags", message="\n----\n".join(message for _name, _address, message in tags))
+            ctx.taggers = [(name, address) for name, address, _message in tags]
+            for name in checks.TAGS:
+                findings += checks.CHECKS[name](ctx)
         ranges = _ref_ranges(root, stdin_text)
         for revspec in ranges:
             ctx = checks.Context(root, conf, "range", revspec=revspec, message=_log_messages(root, revspec))

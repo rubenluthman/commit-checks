@@ -4,7 +4,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Tuple
 
 from . import changes, gitutil
 from .docs import read_index
@@ -264,6 +264,20 @@ def check_pushed_tags(ctx, refs) -> List[Finding]:
             continue
         kind = gitutil.run(["cat-file", "-t", sha], ctx.root).stdout.decode("utf-8", "replace").strip()
         out.extend(_untagged_release(ctx, rref[len("refs/tags/"):], kind))
+    return out
+
+
+def pushed_tag_objects(root: str, refs) -> List[Tuple[str, str, str]]:
+    """(tag name, tagger address, message) of every annotated tag in `refs`, a tag of a tag included. A push sends
+    these objects beside the commits, and `git log` never shows them. An old tag may name no tagger: address ""."""
+    out: List[Tuple[str, str, str]] = []
+    for rref, sha in refs:
+        while gitutil.run(["cat-file", "-t", sha], root).stdout.strip() == b"tag":
+            text = gitutil.run(["cat-file", "tag", sha], root).stdout.decode("utf-8", "surrogateescape")
+            head, _blank, message = text.partition("\n\n")
+            tagger = re.search(r"^tagger .*<([^<>]*)>", head, re.M)
+            out.append((rref.replace("refs/tags/", "", 1), tagger.group(1) if tagger else "", message))
+            sha = head.split("\n", 1)[0].split(" ", 1)[1]  # the first line: `object <sha>`
     return out
 
 

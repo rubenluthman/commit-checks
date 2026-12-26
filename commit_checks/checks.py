@@ -9,7 +9,7 @@ import fnmatch
 import os
 import re
 import subprocess
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import archive, cisecret, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, testgate, vale
 from .errors import CheckError, Finding
@@ -34,12 +34,13 @@ class Context:
                  revspec: Optional[str] = None, commits: Optional[List[str]] = None):
         self.root = root
         self.settings = settings
-        self.source = source  # staged | snapshot | message | range
+        self.source = source  # staged | snapshot | message | range | tags
         self.message = message
         self.revspec = revspec
         self.commits = commits or []
         self._text: Optional[List[Finding]] = None
         self.archives: List[str] = []
+        self.taggers: List[Tuple[str, str]] = []  # source "tags": (tag name, tagger address); the messages are in `message`
         self.pushed: Optional[List[str]] = None  # pre-push: the remote refs the push updates
 
     def private_names(self) -> List[str]:
@@ -57,6 +58,8 @@ class Context:
                 found = engine.scan_staged(self.root, pn)
             elif self.source == "message":
                 found = engine.scan_text("commit message", self.message or "", pn)
+            elif self.source == "tags":
+                found = engine.scan_text("tag messages", self.message or "", pn)
             elif self.source == "range":
                 found = engine.scan_range(self.root, self.revspec or "", pn)
                 if self.message:
@@ -192,7 +195,7 @@ def address_ok(address: str, ctx: Context, committer: bool = False) -> bool:
 
 
 def check_author_emails(ctx: Context) -> List[Finding]:
-    """In public and going-public repositories, authors and committers use the GitHub noreply address."""
+    """In public and going-public repositories, authors, committers and taggers use the GitHub noreply address."""
     if not ctx.settings.strict:
         return []
     found = []
@@ -204,6 +207,11 @@ def check_author_emails(ctx: Context) -> List[Finding]:
                 raise CheckError("unexpected git log line")
             if not address_ok(parts[1], ctx) or not address_ok(parts[2], ctx, committer=True):
                 found.append(Finding("author-emails", "commit " + parts[0], 0, "address is not the noreply address", "author-emails"))
+    elif ctx.source == "tags":
+        for name, address in ctx.taggers:
+            f = Finding("author-emails", "tag " + name, 0, "tagger address is not the noreply address", "author-emails")
+            if address and not address_ok(address, ctx) and not ctx.allowed(f):  # a fork may push its upstream's tags
+                found.append(f)
     else:
         for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
             ident = gitutil.run(["var", var], ctx.root).stdout.decode("utf-8", "replace")
@@ -304,6 +312,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
 }
 
 TEXT = ["secrets", "home-paths", "emails", "private-names"]
+TAGS = TEXT + ["author-emails"]  # pre-push: the annotated tags of the push
 MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],

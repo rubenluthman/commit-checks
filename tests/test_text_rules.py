@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 
-from support import Base, conflict_marker, email, env_for, fake_scanner, fake_tools_dir, home_path
+from support import Base, conflict_marker, email, env_for, fake_keys, fake_scanner, fake_tools_dir, home_path
 
 
 class HomePathTests(Base):
@@ -423,6 +423,31 @@ class AuthorEmailTests(Base):
         new = r.git("rev-parse", "HEAD").stdout.strip()
         proc = r.run("pre-push", use_names=True, stdin="refs/heads/work %s refs/heads/work %s\n" % (new, base))
         self.assertPasses(proc)
+
+    def _push_tag(self, r, message="release", address=None, name="v1.0.0", args=("HEAD",)):
+        r.git("tag", "-a", name, "-m", message, *args, env={"GIT_COMMITTER_EMAIL": address} if address else None)
+        sha = r.git("rev-parse", name).stdout.strip()
+        return r.run("pre-push", use_names=True, stdin="refs/tags/%s %s refs/tags/%s %s\n" % (name, sha, name, "0" * 40))
+
+    def test_a_pushed_tag_with_a_personal_tagger_address_fails(self):
+        r = self.repo(visibility="public", commit_first=True)
+        self.assertPasses(self._push_tag(r))
+        self.assertBlocks(self._push_tag(r, address=email(), name="v1.0.1"), "FAIL author-emails: tag v1.0.1")
+        self.assertBlocks(self._push_tag(r, name="outer", args=("v1.0.1",)), "FAIL author-emails: tag outer")  # it carries v1.0.1's object
+        self.assertPasses(self._push_tag(self.repo(visibility="private", commit_first=True), address=email()))
+
+    def test_a_tagger_address_can_be_allowed_by_tag(self):
+        r = self.repo(visibility="public", commit_first=True,
+                      settings_extra={"allow": [{"rule": "author-emails", "path": "tag up-*", "reason": "tags of the upstream project"}]})
+        self.assertPasses(self._push_tag(r, address=email(), name="up-1"))
+        self.assertBlocks(self._push_tag(r, address=email()), "FAIL author-emails: tag v1.0.0")
+
+    def test_a_pushed_tag_message_is_scanned(self):
+        for text, check in ((home_path(), "home-paths"), (email(), "emails"), ("zebra" + "foo", "private-names"), (fake_keys()["aws"], "secrets")):
+            r = self.repo(visibility="public", commit_first=True)
+            proc = self._push_tag(r, "release\n\nfrom %s\n" % text)
+            self.assertBlocks(proc, "FAIL %s: tag messages:3" % check)
+            self.assertNotIn(text, proc.stdout + proc.stderr)
 
     GH = "noreply@github." + "com"
 

@@ -12,6 +12,7 @@ What is scanned:
 
 - On commit: the staged changes, never the files on disk.
 - On push: every pushed commit that no remote has yet, so a secret added and removed again before the push is still found. Commits already on any remote are skipped: they were checked, or accepted, when they got there. A fork that merges its upstream is checked only on its own commits.
+- On push of an annotated tag: its message, like a commit message, and in a public or going-public repository its tagger's address. An `allow` entry for them names the path `tag messages` or `tag <name>`.
 - Merge commits are left out of push and history scans, as their patches repeat the parents' lines.
 - In `verify` and CI: an exact copy of the staged snapshot, exported to a temporary folder. A secret that was staged and then deleted on disk is found; a secret that only sits in a removed line is not.
 
