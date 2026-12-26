@@ -29,6 +29,14 @@ class HomePathTests(Base):
         self.assertPasses(r.run("pre-commit"))
         self.assertPasses(r.run("verify"))
 
+    def test_a_moved_file_is_scanned_under_its_new_path(self):
+        r = self.repo(settings_extra={"allow": [{"rule": "home-paths", "path": "old.md", "reason": "an example path"}]})
+        r.stage("old.md", "path: %s\nmore\nlines\n" % home_path())
+        self.assertPasses(r.run("pre-commit"))
+        r.commit()
+        r.git("mv", "old.md", "new.md")
+        self.assertBlocks(r.run("pre-commit"), "FAIL home-paths: new.md:1")
+
     def test_a_home_path_only_in_a_removed_line_passes(self):
         r = self.repo()
         r.stage("a.md", "path: %s\n" % home_path())

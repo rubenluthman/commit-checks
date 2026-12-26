@@ -20,7 +20,8 @@ BETTERLEAKS_VERSION = tools.BETTERLEAKS_VERSION
 LEAKS_EXIT = 2
 DEFAULT_TIMEOUT = 600
 LEAKS_LINE = re.compile(r"^(?:\S+ )?WRN leaks found: \d+$")  # e.g. "11:38AM WRN leaks found: 1"
-GIT_DIFF = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
+# --no-renames: a moved file shows every line, so its text is scanned under its new path too.
+GIT_DIFF = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
 
 
 def timeout_seconds() -> int:

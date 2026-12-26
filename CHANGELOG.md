@@ -4,6 +4,7 @@
 
 - A line of the private-names list that the scanner cannot read is named by its [number in the list](docs/settings.md#private-names). The error no longer quotes the list, which a public CI log would show.
 - `pre-push` scans the message of each [annotated tag](docs/checks.md#how-text-is-scanned) it pushes and checks the tagger's address, as it does for commits.
+- `pre-commit` scans a moved file in full, so an `allow` entry for the old path is missed at the commit and not first in CI.
 - `roll-out` keeps what another session commits, stages or edits in the same checkout during a run: it never pushes or undoes it, and stops with `BLOCKED` when the branch [has moved](docs/commands.md#rolling-out-a-release).
 - `roll-out` leaves a Swift package alone when its repository name only starts with the name of the package it moves, and reports an npm consumer without a `package-lock.json` that already pins the release as `CURRENT`.
 
