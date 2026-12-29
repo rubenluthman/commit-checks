@@ -13,13 +13,13 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | secrets | API keys, tokens and private-key headers (including OpenAI, Anthropic, GitHub, AWS, Stripe, Google, Slack, npm, Cloudflare and Resend shapes), in files and commit messages |
 | home paths | `/Users/name/`, `/home/name/` and the equivalent of a developer folder under a home directory |
 | emails | Addresses in content, except noreply, example and allowed ones |
-| private names | Names from a private list kept outside the repository (public repositories only) |
+| private names | Names from a private list kept outside the repository (public and going-public repositories only) |
 | secret files | `.env*`, `.dev.vars*`, `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.mobileprovision`, `id_*` and similar |
 | conflict markers | Merge markers left in files |
 | `.gitignore` baseline | A `.gitignore` that does not ignore the secret file names above |
 | hooks installed | Git not pointed at the tracked hooks; a hook that does not call commit-checks; a hook whose part above the `# --- repository checks ---` line differs from the pinned release's `templates/githooks/` file, or that lacks the line (what sits below it is the repository's own) |
 | verify script | A `scripts/verify_commit.sh` whose body does not run from `main()`; see [docs/checks.md](docs/checks.md#the-verify-script-runs-from-a-function) |
-| author addresses | Commit authors, committers and tag authors that are not the GitHub noreply address (public repositories). GitHub's own `noreply@github.com` is accepted as a commit's committer only, so pull requests merged on GitHub pass without `email_allow` |
+| author addresses | Commit authors, committers and tag authors that are not the GitHub noreply address (public and going-public repositories). GitHub's own `noreply@github.com` is accepted as a commit's committer only, so pull requests merged on GitHub pass without `email_allow` |
 | visibility | The settings file disagrees with what GitHub says (CI only) |
 | links | Relative Markdown links that do not point at a tracked file or folder, with exact case |
 | decision records | Records in `docs/decisions/` (`NNN-title.md`) or `docs/adr/` (`NNNN-title.md`), and their index, that break the format (title, `Status: Active · Date` line, four headings, no em dash); `Retired` fails, because a record that no longer applies is deleted. Both folders at once fail |
@@ -43,7 +43,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 
 ## Requirements
 
-`git` and Python 3.9 or newer (the one that ships with macOS works; a machine can name a newer one with `git config --global commit-checks.python`, see [Settings](docs/settings.md#choosing-the-python)). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, and [Vale](https://vale.sh) 3.33.1, which the house-style check runs, come from `scripts/commit-checks install-tools`, which downloads each release archive and checks its SHA-256; neither is taken from `PATH`. Nothing else.
+`git` and Python 3.9 or newer (the one that ships with macOS works; a machine can name a newer one with `git config --global commit-checks.python`, see [Settings](docs/settings.md#choosing-the-python)). The scanner, [betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3, and [Vale](https://vale.sh) 3.33.1, which the house-style check runs, come from `scripts/commit-checks install-tools`, which downloads each release archive and checks its SHA-256; neither is taken from `PATH`. A public or going-public repository whose workflow reads the private-names secret also needs a signed-in `gh` to push ([why](docs/checks.md#the-ci-secret-is-checked-before-a-push)). Nothing else.
 
 ## Install
 
