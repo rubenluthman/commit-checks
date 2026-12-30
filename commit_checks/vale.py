@@ -1,8 +1,9 @@
-"""House-style check with Vale: the rules bundled in this release, on tracked prose.
+"""House-style check with Vale: the rules bundled in this release, on the staged text of tracked prose.
 
 The bundled styles folder goes first on Vale's search list (`VALE_STYLES_PATH`), so it wins over a stale copy of
 HouseStyle in the repository's own `StylesPath`, which still holds grammars and any other styles. A repository with no
-`.vale.ini` gets `styles/default.ini`."""
+`.vale.ini` gets `styles/default.ini`. The text and the `.vale.ini` are the staged ones, in a folder of their own; the
+styles a repository keeps or installs are read where they are."""
 from __future__ import annotations
 
 import fnmatch
@@ -10,11 +11,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Dict, List
 
 from . import gitutil, tools
 from .errors import CheckError, Finding
 
+INI = ".vale.ini"
 LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):\d+:(?P<rule>[^:]+):(?P<msg>.*)$")
 VALE_VERSION = tools.VALE_VERSION  # the one release run: the binary `install-tools` put in the tools folder
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -46,15 +49,32 @@ def environment() -> Dict[str, str]:
     return env
 
 
-def _sync(exe: str, root: str, ini: str) -> None:
-    """Install what the repository's own configuration names (grammars, other packages); offline when nothing changed."""
+def _styles_folder(root: str, value: str) -> str:
+    """The folder a StylesPath value names, as Vale reads it: quotes and an inline comment are not part of it."""
+    quoted = re.match(r"""(?P<q>[`"'])(?P<path>.*?)(?P=q)""", value)
+    path = quoted.group("path") if quoted else re.split(r"\s[#;]", value)[0].strip()
+    return os.path.normpath(os.path.join(root, os.path.expanduser(path)))
+
+
+def _set_up(exe: str, root: str, snap: str) -> None:
+    """Make the staged .vale.ini in `snap` work there: its StylesPath stays the repository's own folder, which Git
+    ignores and which holds the installed grammars. Installs what is missing; offline when nothing changed."""
+    ini = os.path.join(snap, INI)
+    if os.path.islink(ini):  # writing through it would change the file it points at
+        raise CheckError(".vale.ini is a link; put the file itself there")
     with open(ini, encoding="utf-8") as fh:
         text = fh.read()
     found = STYLES_PATH_LINE.search(text)
     if not found:
         raise CheckError(".vale.ini has no StylesPath; set one (grammars are installed there), e.g. StylesPath = .vale/styles")
+    styles = _styles_folder(root, found.group("path"))
+    if "`" in styles or "\n" in styles:
+        raise CheckError("vale cannot read a StylesPath with a backtick or a line break: %r" % styles)
+    with open(ini, "w", encoding="utf-8") as fh:
+        fh.write(text[:found.start("path")] + "`" + styles + "`" + text[found.end("path"):])
+    os.makedirs(styles, exist_ok=True)
     try:
-        proc = subprocess.run([exe, "sync", "--if-needed"], cwd=root, capture_output=True, timeout=_timeout(), env=environment())
+        proc = subprocess.run([exe, "sync", "--if-needed"], cwd=snap, capture_output=True, timeout=_timeout(), env=environment())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CheckError("vale sync failed: %s" % exc)
     if proc.returncode != 0:
@@ -66,27 +86,31 @@ def check_vale(ctx) -> List[Finding]:
     globs = conf.get("globs", ["*.md"])
     exclude = conf.get("exclude", [])
     tracked = gitutil.index_paths(ctx.root)
-    files = [p for p in tracked
-             if any(fnmatch.fnmatchcase(p, g) for g in globs) and not any(fnmatch.fnmatchcase(p, e) for e in exclude)
-             and os.path.isfile(os.path.join(ctx.root, p))]
-    if not files:
+    chosen = [p for p in tracked if any(fnmatch.fnmatchcase(p, g) for g in globs) and not any(fnmatch.fnmatchcase(p, e) for e in exclude)]
+    if not chosen:
         return []
     if not os.path.isfile(tools.tool_path("vale")) and "CONTRIBUTING.md" in tracked and not os.environ.get("CI"):
         sys.stderr.write("NOTICE: vale is not installed: skipping the house style check, which CI runs (%s)\n"
                          % tools.install_command(ctx.root))
         return []
     exe = tools.require("vale", ctx.root)  # never one on PATH: a newer one passes text that CI then flags
-    ini = os.path.join(ctx.root, ".vale.ini")
     command = [exe, "--output=line"]
-    if os.path.isfile(ini):
-        _sync(exe, ctx.root, ini)
-    else:
-        command.append("--config=" + DEFAULT_CONFIG)
+    with tempfile.TemporaryDirectory(prefix="commit-checks-vale-") as snap:
+        gitutil.export_paths(ctx.root, chosen + [INI] * (INI in tracked and INI not in chosen), snap)
+        if INI in tracked:
+            _set_up(exe, ctx.root, snap)
+        else:
+            command.append("--config=" + DEFAULT_CONFIG)
+        files = [p for p in chosen if os.path.isfile(os.path.join(snap, p))]  # not a submodule's folder, nor a link to a file left out
+        return [f for f in _alerts(command, files, snap) if not ctx.allowed(f)]
+
+
+def _alerts(command: List[str], files: List[str], folder: str) -> List[Finding]:
     out: List[Finding] = []
     for i in range(0, len(files), 200):
         batch = files[i:i + 200]
         try:
-            proc = subprocess.run(command + batch, cwd=ctx.root, capture_output=True, timeout=_timeout(), env=environment())
+            proc = subprocess.run(command + batch, cwd=folder, capture_output=True, timeout=_timeout(), env=environment())
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise CheckError("vale failed: %s" % exc)
         if proc.returncode not in (0, 1):
@@ -99,4 +123,4 @@ def check_vale(ctx) -> List[Finding]:
                 out.append(Finding("vale", m.group("file"), int(m.group("line")), "%s: %s" % (m.group("rule"), m.group("msg").strip()), "vale"))
         if proc.returncode == 1 and not any(f for f in out):
             raise CheckError("vale reported a problem but no readable alerts")
-    return [f for f in out if not ctx.allowed(f)]
+    return out

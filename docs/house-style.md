@@ -32,7 +32,7 @@ BasedOnStyles = HouseStyle
 TokenIgnores = (\bExample(?: Kit)?\b)
 ```
 
-The `vale` setting in `.commit-checks.json` picks the files (`*.md` by default), and the `.vale.ini` sections pick the rules for them. To check a file type with one rule alone, turn that rule on in a section with no `BasedOnStyles`:
+The `vale` setting in `.commit-checks.json` picks the files (`*.md` by default), and the `.vale.ini` sections pick the rules for them. Both the text and the `.vale.ini` are read as they are staged; the styles in your `StylesPath` are read from disk. To check a file type with one rule alone, turn that rule on in a section with no `BasedOnStyles`:
 
 ```ini
 [*.{ts,js,svelte,css,html,json,sql}]

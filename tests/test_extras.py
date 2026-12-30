@@ -78,6 +78,57 @@ class ValeTests(Base):
         r.stage("a.md", "fine\n")
         self.assertErrors(r.run("verify"), "no StylesPath")
 
+    def test_it_reads_the_staged_text_not_the_file_on_disk(self):
+        r = vale_repo(self)
+        r.stage("a.md", "A foo" + "bar.\n")
+        r.write("a.md", "fine\n")
+        self.assertBlocks(r.run("verify"), "FAIL vale: a.md:1")
+        r.git("add", "a.md")
+        r.write("a.md", "A foo" + "bar.\n")
+        self.assertPasses(r.run("verify"))
+        r.stage("b.md", "A foo" + "bar.\n")
+        os.remove(r.path("b.md"))
+        self.assertBlocks(r.run("verify"), "FAIL vale: b.md:1")
+
+    def test_it_reads_the_staged_config(self):
+        r = vale_repo(self)
+        r.stage("a.md", "A foo" + "bar.\n")
+        staged = "StylesPath = .vale/styles\nMinAlertLevel = error\n\n[*.md]\nBasedOnStyles = %s\n"
+        r.stage(".vale.ini", staged % "HouseStyle")
+        r.write(".vale.ini", staged % "Local")
+        self.assertPasses(r.run("verify"))
+        r.stage(".vale.ini", staged % "Local")
+        r.write(".vale.ini", staged % "HouseStyle")
+        self.assertBlocks(r.run("verify"), "Local.Banned")
+        with open(r.path(".vale.ini")) as fh:
+            self.assertEqual(fh.read(), staged % "HouseStyle")
+
+    def test_every_way_to_write_the_styles_path_finds_the_repositorys_styles(self):
+        r = vale_repo(self)
+        r.stage("a.md", "A foo" + "bar.\n")
+        odd = "my styles #1; %d"
+        shutil.copytree(r.path(".vale/styles"), r.path(odd))
+        for value in (".vale/styles", "./.vale/styles/", "'.vale/styles'", '".vale/styles" # here', ".vale/styles ; here", "`%s`" % odd,
+                      r.path(".vale/styles")):
+            with self.subTest(value=value):
+                r.stage(".vale.ini", "StylesPath = %s\n\n[*.md]\nBasedOnStyles = Local\n" % value)
+                self.assertBlocks(r.run("verify"), "Local.Banned")
+
+    def test_a_linked_config_is_an_error(self):
+        r = vale_repo(self)
+        r.stage("a.md", "fine\n")
+        os.rename(r.path(".vale.ini"), r.path("vale.txt"))
+        os.symlink(r.path("vale.txt"), r.path(".vale.ini"))
+        r.git("add", ".vale.ini")
+        self.assertErrors(r.run("verify"), ".vale.ini is a link")
+
+    def test_a_link_to_a_file_left_out_is_not_read(self):
+        r = vale_repo(self)
+        r.stage("raw.dat", "A foo" + "bar.\n")
+        os.symlink("raw.dat", r.path("a.md"))
+        r.git("add", "a.md")
+        self.assertPasses(r.run("verify"))
+
     def test_globs_and_excludes(self):
         r = vale_repo(self)
         r.stage("a.txt", "foo" + "bar\n")

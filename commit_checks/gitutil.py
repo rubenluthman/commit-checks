@@ -132,6 +132,12 @@ def index_files(root: str, paths: List[str]) -> Dict[str, bytes]:
     return out
 
 
+def export_paths(root: str, paths: List[str], dest: str) -> None:
+    """Write the staged content of these paths into dest, whatever the files on disk say."""
+    names = "".join(p + "\0" for p in paths).encode("utf-8", "surrogateescape")
+    run(["checkout-index", "-f", "-z", "--stdin", "--prefix=" + dest.rstrip("/") + "/"], root, names, timeout=600)
+
+
 def export_index(root: str, dest: str) -> None:
     """Write exactly what is staged into dest, whatever the files on disk say."""
     prefix = dest.rstrip("/") + "/"

@@ -2,7 +2,6 @@
 
 ## Active for consumers
 
-- **Run Vale on the staged text:** `check_vale` reads the files on disk, so staged text that was changed again on disk passes, and unstaged text can fail a `verify` it is not part of. Run it on the exported snapshot that `verify` already scans, with the repository's `.vale.ini` and styles.
 - **Say when a shallow clone hides the release tag:** `check_versions` and `_check_build` skip a tag Git does not have, so in a `--depth 1` clone code can change under a released version without a word. Print a notice that names `git fetch --tags --unshallow`; the CI template already fetches everything.
 - **Read Swift regex literals:** `tokenize` in `swiftchecks.py` takes a `"` inside `/…/` for the start of a string and stops `settings-keys` with an error that `allow` cannot cover.
 - **Read private names in file and tag names:** the `private-names` check reads file contents, messages and addresses, so a listed name in a path, or in the name of a tag, passes. Read the paths of the staged files and of the pushed commits, and the name of each pushed tag.
