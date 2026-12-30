@@ -13,7 +13,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | secrets | API keys, tokens and private-key headers (including OpenAI, Anthropic, GitHub, AWS, Stripe, Google, Slack, npm, Cloudflare and Resend shapes), in files and commit messages |
 | home paths | `/Users/name/`, `/home/name/` and the equivalent of a developer folder under a home directory |
 | emails | Addresses in content, except noreply, example and allowed ones |
-| private names | Names from a private list kept outside the repository (public and going-public repositories only) |
+| private names | Names from a private list kept outside the repository, in text and in the names of files, tags and branches (public and going-public repositories only) |
 | secret files | `.env*`, `.dev.vars*`, `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.mobileprovision`, `id_*` and similar |
 | conflict markers | Merge markers left in files |
 | `.gitignore` baseline | A `.gitignore` that does not ignore the secret file names above |
@@ -31,7 +31,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | last CI run (a notice, never a refusal) | At push to the default branch: a workflow whose last finished run there failed. See [docs/checks.md](docs/checks.md#a-push-says-when-the-last-ci-run-failed) |
 | release tested | At push of a version tag to github.com: a workflow of the default branch that has not passed on the code in the release. See [docs/checks.md](docs/checks.md#a-release-waits-for-its-tests-on-github) |
 | house style | Promotional and filler phrasing, em dashes and headings out of sentence case in Markdown, plus any other Vale alert or warning (all but a missing-grammar notice); see [docs/house-style.md](docs/house-style.md) |
-| versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
+| versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count). A shallow clone that may lack the tag prints a notice |
 | release tags | Lightweight release tags |
 | commit messages | Subjects that are not Conventional Commits |
 | settings keys | Swift apps with a `settings_keys` setting: a stored-setting key that is not registered, a registered key gone from the code, a retired key whose migration is missing |

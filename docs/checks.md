@@ -11,9 +11,10 @@ The scanner is the exact binary that `install-tools` put in the tools folder; on
 What is scanned:
 
 - On commit: the staged changes, never the files on disk. A moved file counts as new, so all of it is scanned.
-- On push: every pushed commit that no remote has yet, so a secret added and removed again before the push is still found. Commits already on any remote are skipped: they were checked, or accepted, when they got there. A fork that merges its upstream is checked only on its own commits.
+- On push: every pushed commit that no remote has yet, so a secret added and removed again before the push is still found. Commits already on any remote are skipped: they were checked, or accepted, when they got there. A push of the default branch also scans the commits that only another branch on `origin` holds, because they may come from a machine without the hooks; their subjects are not judged again. A fork that merges its upstream is checked only on its own commits.
 - On push of an annotated tag: its message, like a commit message, and in a public or going-public repository its tagger's address. An `allow` entry for them names the path `tag messages` or `tag <name>`.
-- Merge commits are left out of push and history scans, as their patches repeat the parents' lines.
+- In a public or going-public repository: the names of the files in each of these scans, of the files in an archive, and of a pushed tag or branch, for private names only. The finding gives the name as its path, and `allow` matches it as one.
+- Merge commits are left out of push and history scans, as their patches repeat the parents' lines; the name of a file that a merge itself adds is read.
 - In `verify` and CI: an exact copy of the staged snapshot, exported to a temporary folder. A secret that was staged and then deleted on disk is found; a secret that only sits in a removed line is not.
 
 ## The verify script runs from a function

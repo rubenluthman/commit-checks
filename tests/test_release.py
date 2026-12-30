@@ -1,7 +1,7 @@
 import json
 import os
 
-from support import Base
+from support import Base, fake_keys
 
 
 def changelog(top="1.2.3"):
@@ -137,6 +137,23 @@ class VersionTests(Base):
         for p in (path,) + more:
             r.stage(p, "x\n")
         return r
+
+    def test_a_shallow_clone_without_the_tag_says_so(self):
+        r = self._released()
+        r.stage("Main.swift", "print(1)\n")
+        r.commit("fix: change the code")
+        self.assertNotIn("shallow", r.run("verify").stderr)
+        text = "NOTICE: this is a shallow clone, which may lack the tag of a released version 1.2.3"
+        r.git("tag", "-d", "v1.2.3")
+        self.assertNotIn("shallow", r.run("verify").stderr)
+        with open(r.path(".git/shallow"), "w") as fh:
+            fh.write(r.git("rev-parse", "HEAD").stdout)
+        proc = r.run("verify")
+        self.assertPasses(proc)
+        self.assertEqual(proc.stderr.count(text), 1, proc.stderr)
+        self.assertIn("git fetch --tags --unshallow", proc.stderr)
+        r.git("tag", "-a", "v1.2.3", "-m", "release")
+        self.assertNotIn("shallow", r.run("verify").stderr)
 
     def test_docs_under_a_code_glob_need_no_bump(self):
         r = self._released_with(["tools/*"], {"paths": ["*.md"]}, "tools/x/README.md")
@@ -521,6 +538,42 @@ class CommitMessageTests(Base):
         new = self._merge(r, "local-only")
         proc = r.run("pre-push", stdin="refs/heads/work %s refs/heads/work %s\n" % (new, base))
         self.assertBlocks(proc, "FAIL conventional-commits")
+
+    def _unhooked(self, name="a.txt", text="x\n", email_addr=None):
+        """A commit pushed to origin/work from elsewhere, which main then moves to: (repository, main before, the commit)."""
+        r = self.repo(visibility="public", commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("update-ref", "refs/remotes/origin/main", base)
+        r.stage(name, text)
+        env = {"GIT_AUTHOR_EMAIL": email_addr} if email_addr else None
+        r.git("commit", "-q", "-m", "not conventional", env=env)
+        new = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("update-ref", "refs/remotes/origin/work", new)
+        return r, base, new
+
+    def test_the_default_branch_is_scanned_for_all_it_lacks(self):
+        push = "refs/heads/%s %s refs/heads/%s %s\n"
+        for want, made in (("private-names: a.txt", {"text": "zebra" + "foo\n"}), ("private-names: zebra" + "foo", {"name": "zebra" + "foo"}),
+                           ("secrets", {"text": fake_keys()["aws"] + "\n"}), ("author-emails", {"email_addr": "me@" + "home.test"})):
+            with self.subTest(want=want):
+                r, base, new = self._unhooked(**made)
+                for held in (base, "0" * 40):
+                    self.assertBlocks(r.run("pre-push", use_names=True, stdin=push % ("main", new, "main", held)), "FAIL " + want)
+                self.assertPasses(r.run("pre-push", use_names=True, stdin=push % ("other", new, "other", "0" * 40)))
+
+    def test_a_subject_another_branch_already_holds_is_not_judged_again(self):
+        r, base, new = self._unhooked()
+        self.assertPasses(r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (new, base)))
+
+    def test_a_fork_moves_its_default_branch_to_its_upstream(self):
+        r, base, new = self._unhooked(text="zebra" + "foo\n")
+        r.git("update-ref", "refs/remotes/upstream/main", new)
+        self.assertPasses(r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (new, base)))
+
+    def test_a_first_push_to_a_mirror_scans_only_what_origin_lacks(self):
+        r, _base, new = self._unhooked(text="zebra" + "foo\n")
+        r.git("update-ref", "refs/remotes/origin/main", new)
+        self.assertPasses(r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (new, "0" * 40)))
 
     def test_a_remote_commit_missing_here_is_an_error(self):
         r, _base = self._fork_branch()

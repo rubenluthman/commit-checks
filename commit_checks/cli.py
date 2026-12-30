@@ -80,6 +80,21 @@ def _ref_ranges(root: str, stdin_text: str) -> List[str]:
     return ranges
 
 
+def _scan_ranges(root: str, refs: List[tuple], held: List[Optional[str]], usual: List[str]) -> List[str]:
+    """What the text and address scans read: the usual ranges, but for the default branch everything it does not hold
+    itself yet, because a commit can reach another branch from a machine without the hooks. Commits of another remote,
+    such as a fork's upstream, stay out."""
+    default = lastrun.default_branches(root, [ref for ref, _sha in refs])
+    out = []
+    for (ref, sha), old, revspec in zip(refs, held, usual):
+        if ref in default:
+            here = "refs/remotes/origin/" + ref[len("refs/heads/"):]
+            known = gitutil.run(["rev-parse", "-q", "--verify", here], root, ok=(0, 1)).returncode == 0
+            revspec = " ".join([sha, "--not"] + [old] * bool(old) + [here] * known + ["--exclude=origin/*", "--remotes"])
+        out.append(revspec)
+    return out
+
+
 def _pushed_refs(stdin_text: str) -> List[tuple]:
     refs = []
     for line in stdin_text.splitlines():
@@ -178,8 +193,11 @@ def _run(argv: List[str]) -> int:
             for name in checks.TAGS:
                 findings += checks.CHECKS[name](ctx)
         ranges = _ref_ranges(root, stdin_text)
-        for revspec in ranges:
-            ctx = checks.Context(root, conf, "range", revspec=revspec, message=_log_messages(root, revspec))
+        held = [None if line.split()[3] == ZERO else line.split()[3] for line in stdin_text.splitlines() if line.split()[1] != ZERO]
+        for (ref, _sha), revspec, scanned in zip(refs, ranges, _scan_ranges(root, refs, held, ranges)):
+            ctx = checks.Context(root, conf, "range", revspec=scanned, message=_log_messages(root, scanned))
+            ctx.own = revspec
+            ctx.ref = ref.split("/", 2)[-1]
             findings += checks.run_mode(mode, ctx)
         if not findings:
             ctx = checks.Context(root, conf, "range")
@@ -188,7 +206,6 @@ def _run(argv: List[str]) -> int:
             for line in ctx.notices:
                 sys.stderr.write(line + "\n")
         if not findings:  # the tests are the slowest step: run them only when the cheap checks passed
-            held = [None if line.split()[3] == ZERO else line.split()[3] for line in stdin_text.splitlines() if line.split()[1] != ZERO]
             pushed = [(ref, sha, old) for (ref, sha), old in zip(refs, held)]
             for revspec, replaces in testgate.ranges(root, conf, pushed, ranges):
                 ctx = checks.Context(root, conf, "range", revspec=revspec)

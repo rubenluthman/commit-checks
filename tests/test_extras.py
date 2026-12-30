@@ -320,6 +320,8 @@ class ArchiveTests(Base):
         a = self.archive("tgz", {"package/a.md": b"the zebra" + b"foo project\n"})
         self.assertBlocks(r.run("scan-archive", a, use_names=True), "FAIL private-names")
         self.assertErrors(r.run("scan-archive", a), "private-names list is missing")
+        a = self.archive("tgz", {"package/zebra" + "foo.md": b"fine\n"})
+        self.assertBlocks(r.run("scan-archive", a, use_names=True), "FAIL private-names: package/zebra" + "foo.md")
 
     def test_path_traversal_is_an_error(self):
         r = self.repo()

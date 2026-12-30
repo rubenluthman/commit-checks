@@ -1,7 +1,7 @@
 """Checks for Swift apps: stored-setting keys change only with a migration, and public log values carry a reason.
 
 The Swift reader is a small tokenizer, not a parser. It sees comments, strings (plain, raw, multi-line and
-interpolated) and punctuation well enough to find the key given to @AppStorage, @SceneStorage, UserDefaults
+interpolated), regex literals and punctuation well enough to find the key given to @AppStorage, @SceneStorage, UserDefaults
 calls and `FolderBookmark(key:)`, and the string constants those calls name. A key built at run time cannot be seen.
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ IGNORED_CONTAINERS = {"CodingKeys"}
 
 
 class Tok(NamedTuple):
-    kind: str  # id | str | istr (a string with interpolation) | p
+    kind: str  # id | str | istr (a string with interpolation) | regex | p
     value: str
     line: int
     start: int
@@ -80,6 +80,54 @@ def _skip_string(text: str, i: int, hashes: int, delim: str) -> Tuple[int, str, 
     raise CheckError("unterminated string in a Swift file")
 
 
+_REGEX_OPEN = re.compile(r"(#*)/")
+OPERATOR_CHARS = set("=+-*<>&|^~%.!?/")
+# After these words an expression starts, so a slash there opens a regex; after any other word it divides.
+BEFORE_EXPRESSION = {"return", "in", "case", "if", "guard", "while", "switch", "try", "await", "throw", "yield", "where", "else", "is", "as"}
+
+
+def _after_operand(text: str, i: int, toks: List[Tok]) -> bool:
+    """Whether the slash at i follows a value, or touches an operator, and so divides."""
+    if i and text[i - 1] in OPERATOR_CHARS:
+        return True
+    if not toks:
+        return False
+    last = toks[-1]
+    if last.kind == "id":
+        return last.value not in BEFORE_EXPRESSION
+    return last.kind != "p" or last.value in (")", "]", "}")
+
+
+def _skip_regex(text: str, i: int, toks: List[Tok]) -> Optional[int]:
+    """The index past the regex literal that opens at i (`/…/` or `#/…/#`), or None where the slash is an operator.
+    A bare literal follows the compiler's rules: one line, no space at either end, no `)` it did not open."""
+    m = _REGEX_OPEN.match(text, i)
+    if not m:
+        return None
+    hashes, j, n = m.group(1), m.end(), len(text)
+    bare, in_class, depth = not hashes, False, 0
+    if bare and (_after_operand(text, i, toks) or text[j:j + 1] in ("", " ", "\t", "\n")):
+        return None
+    many_lines = not bare and not text[j:].split("\n", 1)[0].strip()
+    while j < n:
+        c = text[j]
+        if c == "\n" and not many_lines:
+            return None
+        if c == "\\":
+            j += 2
+            continue
+        if text.startswith("/" + hashes, j):
+            return None if bare and text[j - 1] in " \t" else j + 1 + len(hashes)
+        if c in "[]":
+            in_class = c == "["
+        elif bare and not in_class and c in "()":
+            depth += 1 if c == "(" else -1
+            if depth < 0:
+                return None
+        j += 1
+    return None
+
+
 def tokenize(text: str) -> List[Tok]:
     toks = []  # type: List[Tok]
     i, n, line = 0, len(text), 1
@@ -110,6 +158,12 @@ def tokenize(text: str) -> List[Tok]:
                 toks.append(Tok("istr" if interp else "str", content, line, i, j))
                 line += text.count("\n", i, j)
                 i = j
+                continue
+            end = _skip_regex(text, i, toks)
+            if end is not None:
+                toks.append(Tok("regex", text[i:end], line, i, end))
+                line += text.count("\n", i, end)
+                i = end
                 continue
             w = _WORD.match(text, i)
             if w:

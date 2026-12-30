@@ -8,13 +8,17 @@ from .errors import CheckError, Finding
 
 
 def scan_history(ctx) -> List[Finding]:
-    """Every commit's changes, message, author and committer address, and every tag message. Always strict."""
+    """Every commit's changes, file names, message, author and committer address, and every tag's message. The names of
+    tags and branches too. Always strict."""
     pn = names.for_repository(ctx.settings)
     out: List[Finding] = []
     out += engine.scan_range(ctx.root, "--all", pn)
     log = gitutil.run(["log", "--all", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B%n----"], ctx.root).stdout.decode("utf-8", "surrogateescape")
     tags = gitutil.run(["for-each-ref", "--format=%(refname)%n%(contents)%n%(taggername) %(taggeremail)%n----", "refs/tags"], ctx.root).stdout.decode("utf-8", "surrogateescape")
-    out += engine.scan_text("commit messages", log, pn)
+    refs = gitutil.run(["for-each-ref", "--format=%(refname)", "refs/tags", "refs/heads", "refs/remotes"], ctx.root).stdout
+    named = dict.fromkeys(gitutil.range_paths(ctx.root, "--all"), checks.FILE_NAME)
+    named.update(dict.fromkeys(refs.decode("utf-8", "surrogateescape").split(), checks.REF_NAME))
+    out += engine.scan_text("commit messages", log, pn, named)
     out += engine.scan_text("tag messages", tags, pn)
     rows = gitutil.run(["log", "--all", "--format=%h%x09%ae%x09%ce"], ctx.root).stdout.decode("utf-8", "replace").splitlines()
     for row in rows:

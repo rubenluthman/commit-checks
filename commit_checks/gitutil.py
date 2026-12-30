@@ -104,6 +104,12 @@ def staged_added_paths(root: str) -> List[str]:
     return split_z(out)
 
 
+def range_paths(root: str, revspec: str) -> List[str]:
+    """Every path the commits of a range add or change, each once; a merge counts for what it changes itself."""
+    out = run(["log", "-c", "--name-only", "--diff-filter=ACMR", "--no-renames", "--format=", "-z"] + revspec.split(), root).stdout
+    return list(dict.fromkeys(split_z(out)))
+
+
 def index_paths(root: str) -> List[str]:
     return split_z(run(["ls-files", "-z"], root).stdout)
 

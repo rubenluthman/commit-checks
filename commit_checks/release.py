@@ -4,6 +4,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import sys
 from typing import List, Optional, Set, Tuple
 
 from . import changes, gitutil
@@ -208,10 +209,12 @@ def check_versions(ctx) -> List[Finding]:
             for tag in ("v" + version, version):
                 if gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/" + tag], ctx.root, ok=(0, 1)).returncode == 0:
                     out.append(Finding("versions", conf["source"]["path"], 0, "version %s is already released as tag %s" % (version, tag), "versions"))
+    tagged_here = False
     for tag in ("v" + version, version):
         proc = gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % tag], ctx.root, ok=(0, 1))
         if proc.returncode != 0:
             continue
+        tagged_here = True
         tagged = proc.stdout.decode().strip()
         changed = gitutil.split_z(gitutil.run(["diff", "--cached", "--name-only", "-z", "--no-renames", tagged], ctx.root).stdout)
         globs = conf.get("code", ["*"])
@@ -221,6 +224,9 @@ def check_versions(ctx) -> List[Finding]:
                 and not (docs is not None and changes.is_doc(p, docs))]
         if code:
             out.append(Finding("versions", code[0], 0, "code changed under the released tag %s; bump the version" % tag, "versions"))
+    if not tagged_here and gitutil.run(["rev-parse", "--is-shallow-repository"], ctx.root).stdout.strip() == b"true":
+        sys.stderr.write("NOTICE: this is a shallow clone, which may lack the tag of a released version %s, so a code change under it "
+                         "would pass here: run git fetch --tags --unshallow\n" % version)
     return [f for f in out if not ctx.allowed(f)]
 
 
@@ -290,7 +296,7 @@ def check_conventional_commits(ctx) -> List[Finding]:
         lines = [l for l in text.splitlines() if not l.startswith("#")]
         subjects = [("commit message", next((l for l in lines if l.strip()), ""))]
     elif ctx.source == "range":
-        proc = gitutil.run(["log", "--format=%h%x09%s"] + (ctx.revspec or "").split(), ctx.root)
+        proc = gitutil.run(["log", "--format=%h%x09%s"] + (ctx.own or ctx.revspec or "").split(), ctx.root)
         for row in proc.stdout.decode("utf-8", "replace").splitlines():
             sha, _s, subject = row.partition("\t")
             subjects.append(("commit " + sha, subject))

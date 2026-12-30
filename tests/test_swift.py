@@ -46,6 +46,23 @@ class SettingsKeyTests(Base):
         r.stage("App/SettingsView.swift", source)
         return r
 
+    def test_a_quote_in_a_regex_literal_starts_no_string(self):
+        for line in (r'let a = /"/', r'text.split(separator: /["\/]+/)', r'if /^"[^)]*"/ ~= x {}', r'let b = #/a"/b/#', r'return /"/',
+                     'let c = #/\n  "  # a comment\n/#', r'let d = [/"/, /\("\)/]', r'case /("a)?/: break', '#/"/# as Regex'):
+            with self.subTest(line=line):
+                r = self.make(VIEW + "func f() {\n%s\n}\n@AppStorage(\"fresh\") var y = 1\n" % line)
+                self.assertBlocks(r.run("verify"), "App/SettingsView.swift:%d" % (VIEW.count("\n") + line.count("\n") + 4))
+
+    def test_a_slash_that_divides_starts_no_regex(self):
+        for line in ('let a = b / c + d["x"] / 2', 'let a = b/c; g("x", 1/2)', 'let a = (b)/c + h["k"]/2', "xs.reduce(1, /) + ys.reduce(2, /)",
+                     'let a = b / c; let u = "http://x/"', "x /= 2; y /= 3", "let a = 4 /2; let b = 4 /2"):
+            with self.subTest(line=line):
+                r = self.make(VIEW + 'func f() { %s; d.set(1, forKey: "fresh") }\n' % line)
+                self.assertBlocks(r.run("verify"), "stored key 'fresh' is not registered")
+
+    def test_an_open_string_is_still_an_error(self):
+        self.assertErrors(self.make(VIEW + 'let a = /"/ + "open').run("verify"), "unterminated string")
+
     def test_registered_keys_pass(self):
         r = self.make()
         self.assertPasses(r.run("verify"))

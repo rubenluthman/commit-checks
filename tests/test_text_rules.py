@@ -101,6 +101,55 @@ class PrivateNameTests(Base):
         r.write("MSG", "feat: add quux" + "BAR\n")
         self.assertBlocks(r.run("commit-msg", r.path("MSG"), use_names=True), "private-names")
 
+    def test_a_name_in_a_file_name_is_blocked(self):
+        name = "docs/Zebra" + "foo/notes.md"
+        r = self.repo(visibility="public", commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.stage(name, "fine\n")
+        for mode in ("pre-commit", "verify"):
+            with self.subTest(mode=mode):
+                self.assertBlocks(r.run(mode, use_names=True), "FAIL private-names: " + name)
+        r.commit("feat: add notes")
+        r.git("mv", name, "docs/notes.md")
+        tip = r.commit("docs: rename the notes")
+        self.assertPasses(r.run("verify", use_names=True))
+        push = "refs/heads/%s %s refs/heads/%s %s\n"
+        self.assertBlocks(r.run("pre-push", use_names=True, stdin=push % ("work", tip, "work", base)), "FAIL private-names: " + name)
+        self.assertBlocks(r.run("history", use_names=True), "FAIL private-names: " + name)
+        r.settings(allow=[{"path": "docs/Zebra*", "rule": "private-names", "reason": "test"}])
+        self.assertPasses(r.run("pre-push", use_names=True, stdin=push % ("work", tip, "work", base)))
+        private = self.repo(visibility="private")
+        private.stage(name, "fine\n")
+        self.assertPasses(private.run("verify", use_names=True))
+
+    def test_a_merge_counts_for_the_file_names_it_adds_itself(self):
+        r = self.repo(visibility="public", commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("checkout", "-q", "-b", "side")
+        r.stage("side.txt", "x\n")
+        r.commit("feat: side")
+        r.git("checkout", "-q", "main")
+        r.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        r.stage("quux" + "bar.txt", "x\n")
+        tip = r.commit("Merge branch 'side'")
+        proc = r.run("pre-push", use_names=True, stdin="refs/heads/main %s refs/heads/main %s\n" % (tip, base))
+        self.assertBlocks(proc, "FAIL private-names: quux" + "bar.txt")
+
+    def test_a_name_in_a_pushed_tag_or_branch_is_blocked(self):
+        r = self.repo(visibility="public", commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("update-ref", "refs/remotes/origin/main", base)
+        for ref in ("refs/tags/zebra" + "foo-1", "refs/heads/fix/Quux" + "Bar"):
+            with self.subTest(ref=ref):
+                line = "%s %s %s %s\n" % (ref, base, ref, "0" * 40)
+                self.assertBlocks(r.run("pre-push", use_names=True, stdin=line), "FAIL private-names: " + ref.split("/", 2)[2])
+                gone = "(delete) %s %s %s\n" % ("0" * 40, ref, base)  # taking it away is the fix
+                self.assertPasses(r.run("pre-push", use_names=True, stdin=gone))
+                r.git("update-ref", ref, base)
+                self.assertBlocks(r.run("history", use_names=True), "FAIL private-names")
+                r.git("update-ref", "-d", ref)
+        self.assertPasses(r.run("pre-push", use_names=True, stdin="refs/tags/v1 %s refs/tags/v1 %s\n" % (base, "0" * 40)))
+
     def test_clean_text_passes_with_the_list(self):
         r = self.repo(visibility="public")
         r.stage("a.md", "an ordinary line\n")

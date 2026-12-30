@@ -4,6 +4,9 @@
 
 - **Releases:** a version tag waits until its code [has passed its tests on GitHub](docs/checks.md#a-release-waits-for-its-tests-on-github); `release` asks before it starts.
 - **House style:** the `vale` check reads the staged text and the staged `.vale.ini`, so an unstaged change neither fails `verify` nor hides a fault.
+- **Private names:** the check reads the names of files, tags and branches too, and a push of the default branch scans [every commit it lacks](docs/checks.md#how-text-is-scanned), also one another branch already holds.
+- **`settings-keys`:** a quote inside a Swift regex literal no longer stops the check with an error.
+- **`versions`:** a shallow clone that may lack the release tag prints a notice.
 - **`links`:** a broken link below a line that starts with inline code in three backticks is found again; such a line no longer counts as the start of a code block.
 - **`roll-out`:** when a run stops before it edits a pip pin, its undo no longer installs the old release again.
 

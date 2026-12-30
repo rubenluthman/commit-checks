@@ -59,7 +59,7 @@ def scan_archive(archive: str, settings: Settings) -> List[Finding]:
     with tempfile.TemporaryDirectory(prefix="commit-checks-archive-") as tmp:
         members = extract(archive, tmp)
         pn = names.for_repository(settings) if settings.strict else []
-        found = engine.scan_dir(tmp, pn)
+        found = engine.scan_dir(tmp, pn, dict.fromkeys(members, checks.FILE_NAME) if pn else {})
     out = list(found)
     for member in members:
         base = member.rstrip("/").rsplit("/", 1)[-1]

@@ -11,13 +11,14 @@ import os
 import re
 import subprocess
 import tempfile
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from . import gitutil, names, rules, tools
 from .errors import CheckError, Finding
 
 BETTERLEAKS_VERSION = tools.BETTERLEAKS_VERSION
 LEAKS_EXIT = 2
+NAMES_FILE = "commit-checks-names-7f3a.txt"  # added to a scan: names no file content holds, one a line
 DEFAULT_TIMEOUT = 600
 LEAKS_LINE = re.compile(r"^(?:\S+ )?WRN leaks found: \d+$")  # e.g. "11:38AM WRN leaks found: 1"
 # --no-renames: a moved file shows every line, so its text is scanned under its new path too.
@@ -162,13 +163,34 @@ def to_findings(entries: List[dict], base: Optional[str]) -> List[Finding]:
     return out
 
 
-def scan_dir(directory: str, private_names: Optional[List[str]]) -> List[Finding]:
-    return to_findings(run_both("fs", directory, directory, private_names), directory)
+def _names_text(named: Dict[str, str]) -> str:
+    return "".join(name.replace("\n", " ") + "\n" for name in named)
 
 
-def scan_staged(root: str, private_names: Optional[List[str]]) -> List[Finding]:
+def _place_names(found: List[Finding], named: Dict[str, str]) -> List[Finding]:
+    """The findings, with each one in NAMES_FILE turned into one about the name on that line. Only the private-names
+    rules judge a name: a long file name can look like a key."""
+    listed = list(named)
+    out = [f for f in found if f.path != NAMES_FILE]
+    lines = {f.line for f in found if f.path == NAMES_FILE and f.check == "private-names"}
+    return out + [Finding("private-names", listed[line - 1], 0, named[listed[line - 1]], "private-names") for line in sorted(lines)]
+
+
+def scan_dir(directory: str, private_names: Optional[List[str]], named: Dict[str, str]) -> List[Finding]:
+    """Scan a folder made for the scan, and `named`: names (of files, tags, branches), each with its finding's message."""
+    if named:
+        with open(os.path.join(directory, NAMES_FILE), "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write(_names_text(named))
+    return _place_names(to_findings(run_both("fs", directory, directory, private_names), directory), named)
+
+
+def scan_staged(root: str, private_names: Optional[List[str]], named: Dict[str, str]) -> List[Finding]:
     diff = gitutil.run(GIT_DIFF, root).stdout  # git's own diff, so a moved line is read as git shows it
-    return to_findings(run_both("stdin", None, root, private_names, ["--git-diff"], diff), root)
+    if named:
+        added = "".join("+" + line for line in _names_text(named).splitlines(True))
+        diff += ("diff --git a/{0} b/{0}\nnew file mode 100644\n--- /dev/null\n+++ b/{0}\n@@ -0,0 +1,{1} @@\n".format(NAMES_FILE, len(named))
+                 + added).encode("utf-8", "surrogateescape")
+    return _place_names(to_findings(run_both("stdin", None, root, private_names, ["--git-diff"], diff), root), named)
 
 
 def scan_range(root: str, revspec: str, private_names: Optional[List[str]]) -> List[Finding]:
@@ -180,10 +202,10 @@ def scan_range(root: str, revspec: str, private_names: Optional[List[str]]) -> L
         return to_findings(run_both("git", root, root, private_names, ["--commit-list-file", listing, "--allow-external-objects"]), root)
 
 
-def scan_text(label: str, text: str, private_names: Optional[List[str]]) -> List[Finding]:
-    """Scan loose text, such as a commit message, with the same rules."""
+def scan_text(label: str, text: str, private_names: Optional[List[str]], named: Optional[Dict[str, str]] = None) -> List[Finding]:
+    """Scan loose text, such as a commit message, with the same rules, and names as `scan_dir` does."""
     with tempfile.TemporaryDirectory(prefix="commit-checks-text-") as tmp:
         with open(os.path.join(tmp, "text.txt"), "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write(text)
-        found = to_findings(run_both("fs", tmp, tmp, private_names), tmp)
-    return [f._replace(path=label) for f in found]
+        found = scan_dir(tmp, private_names, named or {})
+    return [f._replace(path=label) if f.path == "text.txt" else f for f in found]

@@ -27,6 +27,10 @@ NOREPLY = re.compile(r"@users\.noreply\.github\.com$")
 GITHUB_COMMITTER = re.compile(r"^noreply@github\.com$")
 
 
+FILE_NAME = "the file's name holds a private name"
+REF_NAME = "the name of the tag or branch holds a private name"
+
+
 class Context:
     """One run: the repository, its settings, and where the text to scan comes from."""
 
@@ -43,6 +47,8 @@ class Context:
         self.replaces: Optional[str] = None  # test-gate: the commit the remote's default branch holds before the push
         self.taggers: List[Tuple[str, str]] = []  # source "tags": (tag name, tagger address); the messages are in `message`
         self.pushed: Optional[List[str]] = None  # pre-push: the remote refs the push updates
+        self.own: Optional[str] = None  # pre-push: the part of the range no remote branch holds, where subjects are judged
+        self.ref: Optional[str] = None  # pre-push: the tag or branch that the range is pushed to
         self.refs: List[Tuple[str, str]] = []  # release-tested: (remote ref, local sha) of the push
         self.notices: List[str] = []  # lines to print beside a pass
 
@@ -56,26 +62,41 @@ class Context:
         """Run the text scan once; the four text checks each take their share."""
         if self._text is None:
             pn = self.private_names()
+            names_of = self._names() if pn else {}
             found = []  # type: List[Finding]
             if self.source == "staged":
-                found = engine.scan_staged(self.root, pn)
+                found = engine.scan_staged(self.root, pn, names_of)
             elif self.source == "message":
                 found = engine.scan_text("commit message", self.message or "", pn)
             elif self.source == "tags":
                 found = engine.scan_text("tag messages", self.message or "", pn)
             elif self.source == "range":
                 found = engine.scan_range(self.root, self.revspec or "", pn)
-                if self.message:
-                    found += engine.scan_text("commit messages", self.message, pn)
+                if self.message or names_of:
+                    found += engine.scan_text("commit messages", self.message or "", pn, names_of)
             elif self.source == "snapshot":
                 import tempfile
                 with tempfile.TemporaryDirectory(prefix="commit-checks-snap-") as snap:
                     gitutil.export_index(self.root, snap)
-                    found = engine.scan_dir(snap, pn)
+                    found = engine.scan_dir(snap, pn, names_of)
             else:
                 raise CheckError("unknown scan source " + self.source)
             self._text = [f for f in found if not self.allowed(f)]
         return self._text
+
+    def _names(self) -> Dict[str, str]:
+        """The names this run makes public beside the text, each with what a finding says about it."""
+        paths = []  # type: List[str]
+        if self.source == "staged":
+            paths = gitutil.staged_added_paths(self.root)
+        elif self.source == "snapshot":
+            paths = gitutil.index_paths(self.root)
+        elif self.source == "range":
+            paths = gitutil.range_paths(self.root, self.revspec or "")
+        out = dict.fromkeys(paths, FILE_NAME)
+        if self.ref:
+            out[self.ref] = REF_NAME
+        return out
 
     def allowed(self, finding: Finding) -> bool:
         for entry in self.settings.allow:
@@ -102,6 +123,7 @@ def check_emails(ctx: Context) -> List[Finding]:
 
 
 def check_private_names(ctx: Context) -> List[Finding]:
+    """In the text, and in the names of the files and of a pushed tag or branch."""
     return _share(ctx, "private-names")
 
 
