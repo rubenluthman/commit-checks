@@ -11,7 +11,7 @@ import re
 import subprocess
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import archive, cisecret, docs, engine, gitutil, history, names, npmchecks, release, repochecks, rules, swiftchecks, testgate, vale
+from . import archive, cisecret, docs, engine, gitutil, history, names, npmchecks, release, releasetested, repochecks, rules, swiftchecks, testgate, vale
 from .errors import CheckError, Finding
 from .settings import Settings
 
@@ -43,6 +43,8 @@ class Context:
         self.replaces: Optional[str] = None  # test-gate: the commit the remote's default branch holds before the push
         self.taggers: List[Tuple[str, str]] = []  # source "tags": (tag name, tagger address); the messages are in `message`
         self.pushed: Optional[List[str]] = None  # pre-push: the remote refs the push updates
+        self.refs: List[Tuple[str, str]] = []  # release-tested: (remote ref, local sha) of the push
+        self.notices: List[str] = []  # lines to print beside a pass
 
     def private_names(self) -> List[str]:
         """The private-names rule applies only to public and going-public repositories."""
@@ -307,6 +309,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "verify-script": lambda ctx: repochecks.check_verify_script(ctx),
     "test-gate": lambda ctx: testgate.check(ctx),
     "ci-secret": lambda ctx: cisecret.check(ctx),
+    "release-tested": lambda ctx: releasetested.check(ctx),
     "npm-installed": lambda ctx: npmchecks.check_npm_installed(ctx),
     "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings)],
     "history": lambda ctx: history.scan_history(ctx),

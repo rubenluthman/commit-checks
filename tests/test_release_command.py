@@ -248,6 +248,41 @@ class ReleaseTests(OpenReleaseBase):
         self.assertEqual(subprocess.run(["git", "rev-parse", "main"], cwd=self.origin, capture_output=True, text=True).stdout.strip(), head)
         self.assertIn(head, proc.stdout)
 
+    def test_code_that_has_not_passed_on_github_stops_it_before_the_tests(self):
+        """The origin is on github.com for Git and `gh`; a fake ssh serves it from the local bare repository."""
+        r = self.npm_repo(verify="touch ../ran-%s; exit 0" % os.getpid())
+        ran = os.path.join(os.path.dirname(r.root), "ran-%d" % os.getpid())
+        self.addCleanup(lambda: os.path.exists(ran) and os.remove(ran))
+        r.stage(".github/workflows/ci.yml", "on: push\njobs: {}\n")
+        code = r.commit("ci: add the workflow")
+        self.assertPasses(r.run("open"))
+        r.git("push", "-q", "origin", "main")
+        fakes = tempfile.mkdtemp(prefix="cc-fakegh-")
+        self.addCleanup(shutil.rmtree, fakes, True)
+        scripts = {"ssh": 'case "$*" in *receive-pack*) exec git receive-pack "%s" ;; *) exec git upload-pack "%s" ;; esac\n' % (self.origin, self.origin),
+                   "gh": '[ "$1" = run ] && echo "[]" || cat "%s/runs"\n' % fakes}
+        for name, body in scripts.items():
+            with open(os.path.join(fakes, name), "w") as fh:
+                fh.write("#!/bin/sh\n" + body)
+            os.chmod(os.path.join(fakes, name), 0o755)
+        r.git("config", "core.sshCommand", os.path.join(fakes, "ssh"))
+        r.git("remote", "set-url", "origin", "git@github.com:own/proj.git")
+        path = fakes + os.pathsep + os.environ["PATH"]
+        head = r.git("rev-parse", "HEAD").stdout.strip()
+
+        def answer(status, conclusion):
+            with open(os.path.join(fakes, "runs"), "w") as fh:
+                json.dump({"workflow_runs": [{"head_sha": code, "status": status, "conclusion": conclusion, "html_url": "https://x/1"}]}, fh)
+
+        answer("in_progress", None)
+        self.assertErrors(r.run("release", path=path), "v0.2.4: ci.yml is still running on this code")
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual((r.git("rev-parse", "HEAD").stdout.strip(), r.git("tag").stdout), (head, ""))
+        answer("completed", "success")
+        self.assertPasses(r.run("release", path=path))
+        self.assertTrue(os.path.exists(ran))
+        self.assertEqual(self.remote_tag("v0.2.4"), r.git("rev-parse", "HEAD").stdout.strip())
+
     def test_subject_option_becomes_commit_and_tag_message(self):
         r = self.opened()
         self.assertPasses(r.run("release", "-m", "feat(x): add y, 0.2.4"))

@@ -324,6 +324,12 @@ def release_main(argv: List[str], cwd: str) -> int:
         raise CheckError("%s/%s not found" % (ORIGIN, BRANCH))
     if head != remote:
         raise CheckError("HEAD (%s) is not %s/%s (%s); pull or push first" % (head[:7], ORIGIN, BRANCH, remote[:7]))
+    from . import releasetested
+    stops, notices = releasetested.hold(root, settings.load(root).data, [(tag, head)])
+    for line in notices:
+        sys.stderr.write(line + "\n")
+    if stops:  # asked before the long verify run; the push asks again
+        raise CheckError("\n".join(stops))
     subject = message or "chore(release): " + version
     if not release.CONVENTIONAL.match(subject):
         raise CheckError("subject must look like type(scope): summary, got: " + subject)

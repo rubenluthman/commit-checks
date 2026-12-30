@@ -29,6 +29,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | Waiting items | A root `ROADMAP.md` with an item under `## Waiting` that does not say what notices the end of its wait, as `Watch: …`. See [docs/checks.md](docs/checks.md#a-waiting-roadmap-item-names-its-watch) |
 | CI secret | At push, in a public or going-public repository whose workflow reads `COMMIT_CHECKS_PRIVATE_NAMES`: that secret missing or older than the local private-names list. See [docs/checks.md](docs/checks.md#the-ci-secret-is-checked-before-a-push) |
 | last CI run (a notice, never a refusal) | At push to the default branch: a workflow whose last finished run there failed. See [docs/checks.md](docs/checks.md#a-push-says-when-the-last-ci-run-failed) |
+| release tested | At push of a version tag to github.com: a workflow of the default branch that has not passed on the code in the release. See [docs/checks.md](docs/checks.md#a-release-waits-for-its-tests-on-github) |
 | house style | Promotional and filler phrasing, em dashes and headings out of sentence case in Markdown, plus any other Vale alert or warning (all but a missing-grammar notice); see [docs/house-style.md](docs/house-style.md) |
 | versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count) |
 | release tags | Lightweight release tags |

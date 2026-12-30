@@ -2,6 +2,7 @@
 
 ## [0.15.3] - Unreleased
 
+- **Releases:** a version tag waits until its code [has passed its tests on GitHub](docs/checks.md#a-release-waits-for-its-tests-on-github); `release` asks before it starts.
 - **`links`:** a broken link below a line that starts with inline code in three backticks is found again; such a line no longer counts as the start of a code block.
 - **`roll-out`:** when a run stops before it edits a pip pin, its undo no longer installs the old release again.
 

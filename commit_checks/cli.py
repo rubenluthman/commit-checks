@@ -181,6 +181,12 @@ def _run(argv: List[str]) -> int:
         for revspec in ranges:
             ctx = checks.Context(root, conf, "range", revspec=revspec, message=_log_messages(root, revspec))
             findings += checks.run_mode(mode, ctx)
+        if not findings:
+            ctx = checks.Context(root, conf, "range")
+            ctx.refs = refs
+            findings += checks.CHECKS["release-tested"](ctx)
+            for line in ctx.notices:
+                sys.stderr.write(line + "\n")
         if not findings:  # the tests are the slowest step: run them only when the cheap checks passed
             held = [None if line.split()[3] == ZERO else line.split()[3] for line in stdin_text.splitlines() if line.split()[1] != ZERO]
             pushed = [(ref, sha, old) for (ref, sha), old in zip(refs, held)]

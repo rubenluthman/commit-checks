@@ -86,7 +86,24 @@ A failed run on the default branch is easy to miss, and the next push then lands
 
 `NOTICE: the last finished CI run of ci on main failed: https://github.com/owner/name/actions/runs/1`
 
-It never refuses the push, because the push may be the fix. It prints nothing when `gh` is missing, signed out or offline, or takes over 10 seconds, so no notice is not proof of a passing run. Cancelled and skipped runs are passed over, and so are pull request runs, because GitHub also lists those from a fork's branch of the same name. The default branch is the one the clone recorded as `origin/HEAD`, else `main` or `master`.
+It never refuses the push, because the push may be the fix; only [a release waits](#a-release-waits-for-its-tests-on-github). It prints nothing when `gh` is missing, signed out or offline, or takes over 10 seconds, so no notice is not proof of a passing run. Cancelled and skipped runs are passed over, and so are pull request runs, because GitHub also lists those from a fork's branch of the same name. The default branch is the one the clone recorded as `origin/HEAD`, else `main` or `master`.
+
+## A release waits for its tests on GitHub
+
+Others build on a release at once, and its tag never moves, so a fault its tests find after the push is out for good. `pre-push` therefore refuses a version tag (`v1.2.3` or `1.2.3`) until the code in it has passed on GitHub, in a repository on github.com with workflows that a push to the default branch starts. Other pushes are never held.
+
+Each such workflow is judged alone. The newest commit in the release that changes code the workflow runs on needs a passed run, on that commit or on a later one with the same code. The workflow's `paths` and `paths-ignore` decide which files count, and three kinds of change never do: files `docs_only` counts as docs, changelog headings, and the version and build numbers of the `release` block. So the commit that dates a release needs no run of its own, and one passed run is enough when a later commit only changed docs. A skipped or neutral run counts as passed, as on GitHub; a cancelled one does not.
+
+| The message says | Do this |
+| :--- | :--- |
+| `is still running on this code` | Wait for the run, then push the tag |
+| `did not pass on this code` | Fix it, or run a cancelled run again, then push the tag |
+| `has never been on GitHub` | Push the branch without the tag, wait for the run, then push the tag |
+| `has no run on GitHub for commit …` | Wait if it was pushed just now; otherwise start the workflow with a push |
+
+`commit-checks release` asks the same before it runs the tests on your machine, and again at the push. The question takes about a second for each workflow.
+
+The tag goes out with a `NOTICE` when GitHub gives no answer (no `gh`, signed out, offline, over 15 seconds), because a release must not depend on GitHub being up, and when the code is over 300 days old, because GitHub deletes old runs. A workflow that is switched off is not waited for. A workflow whose `on:` part it cannot read, or whose file changed after the last code it runs on, is judged by its newest run on the commits of the release, and passes when there is none.
 
 ## Your own commands run without Git's variables
 
