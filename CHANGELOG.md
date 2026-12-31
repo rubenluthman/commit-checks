@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.15.5] - Unreleased
+## [0.15.5] - 2026-12-31
 
 - **Speed:** the checks before a commit start about a third as many processes and take about half the time.
 - **File names:** a line break in a file's name no longer stops `adr-cites` or `log-privacy` with an error; the file is checked like any other.
