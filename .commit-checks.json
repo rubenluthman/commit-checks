@@ -20,5 +20,6 @@
     "paths": [
       "*.md"
     ]
-  }
+  },
+  "changelog_max_characters": 260
 }
