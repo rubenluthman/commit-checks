@@ -64,6 +64,25 @@ The `roadmap-watch` check reads the staged root `ROADMAP.md` on commit, in `veri
 
 A step that waits for something outside the project is forgotten unless something looks for that event. The check sees that a watch is named, not that it exists.
 
+## Unreleased changelog entries stay short
+
+A changelog is for the people who use the project, and long entries hide what changed for them. The `changelog-length` check reads the unreleased part of the staged changelog on commit, in `verify` and in CI. It runs only when `.commit-checks.json` sets a limit, and each limit works without the other:
+
+```json
+"changelog_max_bullets": 3,
+"changelog_max_characters": 260
+```
+
+These two numbers are a good start: 260 characters hold two or three short sentences. The changelog is `CHANGELOG.md`, or the file `release.changelog` names. The check fails, with the line and what to do, when:
+
+- the section has more bullets than the limit, counted over all its `###` headings;
+- a bullet has more characters than the limit;
+- it cannot tell whether the top section is released, as under `## [0.2.4] - soon` or `## 0.2.4 - Unreleased`, or the changelog is missing.
+
+Unreleased is what [`open` and `release`](commands.md#opening-and-releasing-a-version) take it to be: `## [Unreleased]`, and the first version when its heading ends in `- Unreleased` or has no date. Dated sections are never read, so old entries may stay as they are.
+
+Characters are counted as a reader meets them. A link's address does not count, its text and brackets do; a bullet wrapped over several lines counts as one line. A nested bullet is measured by itself and does not add to the number of bullets. Code blocks and text outside bullets are not read.
+
 ## The names of your private repositories are private
 
 The private-names list is kept by hand, so a repository made yesterday is missing from it. In a public or going-public repository on github.com, `pre-push` therefore asks `gh repo list` for the repositories of the signed-in account, and the check refuses text that names a private one, listed or not. The question takes about a second. The answer is kept beside the list, in `private-names-github.json`, and `pre-commit`, `commit-msg`, `verify`, `history` and `scan-archive` use it without asking again.

@@ -375,6 +375,14 @@ class ReleaseTests(OpenReleaseBase):
         self.assertPasses(r.run("release", "--owner-agreed"))
         self.assertEqual(self.remote_tag("v1.0.0"), r.git("rev-parse", "HEAD").stdout.strip())
 
+    def test_release_reads_the_same_open_headings_as_open(self):
+        source = {"source": {"type": "pyproject", "path": "pyproject.toml"}}
+        for heading, ok in (("## [0.3.0]", True), ("## [0.3.0] -  Unreleased", True), ("## [0.3.0] - soon", False)):
+            with self.subTest(heading=heading):
+                r = self.setup_repo(source, {"pyproject.toml": '[project]\nversion = "0.3.0"\n'}, changelog="# C\n\n%s\n" % heading)
+                proc = r.run("release", "--dry-run")
+                self.assertPasses(proc) if ok else self.assertErrors(proc, "cannot read the top changelog heading")
+
     def test_plain_tag_style_follows_the_existing_tags(self):
         r = self.opened(tag="0.2.3")
         self.assertPasses(r.run("release"))

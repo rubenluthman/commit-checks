@@ -14,14 +14,13 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 from . import gitutil, release, settings
+from .changelog import DATED, OPENED, UNRELEASED, VERSIONED, is_open
 from .errors import CheckError
 
 ORIGIN = "origin"
 BRANCH = "main"
 VERIFY = "scripts/verify_commit.sh"
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-VERSIONED = re.compile(r"^## \[v?(\d+\.\d+\.\d+)[^\]\s]*\](.*)$", re.M)
-UNRELEASED = re.compile(r"^## \[Unreleased\][ \t]*$", re.M)
 PUSH_TIMEOUT = 600
 
 OPEN_USAGE = "usage: commit-checks open [X.Y.Z] [--owner-agreed] [--dry-run]"
@@ -168,7 +167,7 @@ def open_heading(text: str, new: str) -> str:
     """The changelog with the heading of the version being opened. Unreleased becomes `## [new] - Unreleased`."""
     heading = "## [%s] - Unreleased" % new
     first = VERSIONED.search(text)
-    if first and re.match(r"^\s*-\s*Unreleased\s*$", first.group(2)):
+    if first and OPENED.match(first.group(2)):
         raise CheckError("the changelog already opens version %s" % first.group(1))
     if UNRELEASED.search(text):
         return UNRELEASED.sub(heading, text, count=1)
@@ -305,9 +304,9 @@ def release_main(argv: List[str], cwd: str) -> int:
     first = VERSIONED.search(texts[changelog])
     if not first or first.group(1) != version:
         raise CheckError("the top changelog heading does not name version %s" % version)
-    if re.match(r"^\s*-\s*\d{4}-\d{2}-\d{2}\s*$", first.group(2)):
+    if DATED.match(first.group(2)):
         raise CheckError("the changelog heading for %s already has a date; nothing to release (run commit-checks open for the next version)" % version)
-    if first.group(2).strip() not in ("", "- Unreleased"):
+    if not is_open(first.group(2)):
         raise CheckError("cannot read the top changelog heading: " + first.group(0))
     tag = _tag_name(root, version)
     if gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/" + tag], root, ok=(0, 1)).returncode == 0:
