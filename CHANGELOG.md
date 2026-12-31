@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.15.6] - Unreleased
+
 ## [0.15.5] - 2026-12-31
 
 - **Speed:** the checks before a commit start about a third as many processes and take about half the time.
