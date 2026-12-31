@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.15.4] - Unreleased
+
 ## [0.15.3] - 2026-12-30
 
 - **Releases:** a version tag waits until its code [has passed its tests on GitHub](docs/checks.md#a-release-waits-for-its-tests-on-github); `release` asks before it starts.
