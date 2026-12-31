@@ -17,7 +17,9 @@ EDITS_THE_PIN = "sed -i.bak 's/^{$/{\\n  \"theirs\": 1,/' .commit-checks.json\nr
 # Starts another session's `git commit -- theirs.txt` and goes on while its hook, SLOW_HOOK, holds the index.
 COMMITS_SLOWLY = ("echo t > theirs.txt\ngit add theirs.txt\nTHEIRS=1 %s -c \"import subprocess; subprocess.Popen(['git', 'commit', '-q', "
                   "'-m', 'feat: their work', '--', 'theirs.txt'], start_new_session=True, stdin=-3, stdout=-3, stderr=-3)\"\n"
-                  "while [ ! -f .git/theirs-hook ]; do sleep 0.05; done\n" % sys.executable)
+                  "tries=0\nwhile [ ! -f .git/theirs-hook ]; do\n  tries=$((tries + 1))\n"
+                  "  [ $tries -le 200 ] || { echo 'SLOW_HOOK did not run within 10 s of their git commit' >&2; exit 1; }\n"
+                  "  sleep 0.05\ndone\n" % sys.executable)
 SLOW_HOOK = '#!/bin/sh\n[ -n "$THEIRS" ] || exit 0\ntouch .git/theirs-hook\nsleep %s\n'
 WAIT = "COMMIT_CHECKS_ROLL_OUT_INDEX_WAIT"
 COLLABORATIVE = "# Agents\n\nCollaborative: use branches and pull requests.\n"
