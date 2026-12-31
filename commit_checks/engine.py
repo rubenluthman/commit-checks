@@ -36,10 +36,6 @@ def timeout_seconds() -> int:
     return value
 
 
-def find_betterleaks() -> str:
-    return tools.require("betterleaks")
-
-
 def _read_report(path: str) -> List[dict]:
     if not os.path.isfile(path):
         raise CheckError("betterleaks wrote no report")
@@ -97,7 +93,18 @@ def _printable(said: str, exe: str, private_names: Optional[List[str]], timeout:
 def run_betterleaks(kind: str, target: Optional[str], cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]] = None,
                     profile: str = "package", stdin: Optional[bytes] = None) -> List[dict]:
     """Run one scan. kind is 'fs', 'git' or 'stdin'. Returns raw report entries (possibly none)."""
-    exe = find_betterleaks()
+    exe = tools.installed("betterleaks")
+    try:
+        return _scan(exe, kind, target, cwd, private_names, extra, profile, stdin)
+    except CheckError:
+        # A scan passes only with the pinned version in its report, so the binary is asked for its version only here,
+        # where another version is the better explanation and names the command that replaces it.
+        tools.require("betterleaks")
+        raise
+
+
+def _scan(exe: str, kind: str, target: Optional[str], cwd: str, private_names: Optional[List[str]], extra: Optional[List[str]],
+          profile: str, stdin: Optional[bytes]) -> List[dict]:
     if kind == "fs" and not os.path.isdir(target or ""):
         raise CheckError("scan target is missing: %s" % target)
     timeout = timeout_seconds()

@@ -129,12 +129,18 @@ def _reports_version(path: str, spec: dict) -> bool:
         return False
 
 
-def require(name: str, root: Optional[str] = None) -> str:
+def installed(name: str, root: Optional[str] = None) -> str:
     """The path of the pinned tool, or CheckError naming the command that installs it (run at `root`)."""
-    spec = TOOLS[name]
     path = tool_path(name)
     if not os.path.isfile(path):
-        raise CheckError("%s %s is not installed at %s; run %s" % (name, spec["version"], path, install_command(root)))
+        raise CheckError("%s %s is not installed at %s; run %s" % (name, TOOLS[name]["version"], path, install_command(root)))
+    return path
+
+
+def require(name: str, root: Optional[str] = None) -> str:
+    """The path of the pinned tool once it has said that it is the pinned version, or CheckError as in `installed`."""
+    spec = TOOLS[name]
+    path = installed(name, root)
     if path not in _version_ok:
         found = _probe(path, spec)
         if found != spec["version"]:  # a damaged or hand-replaced binary; install-tools replaces it

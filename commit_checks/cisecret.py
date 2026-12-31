@@ -34,9 +34,12 @@ GITHUB_URL = re.compile(
 
 def _repository(root: str) -> Optional[str]:
     """owner/name of `origin`, or None when there is no origin or it is not on GitHub."""
-    if "origin" not in gitutil.run(["remote"], root).stdout.decode("utf-8", "replace").split():
+    proc = gitutil.run(["remote", "get-url", "origin"], root, ok=(0, 2, 128))
+    if proc.returncode != 0:
+        if "origin" in gitutil.run(["remote"], root).stdout.decode("utf-8", "replace").split():
+            raise CheckError("git cannot read the address of origin")
         return None
-    url = gitutil.run(["remote", "get-url", "origin"], root).stdout.decode("utf-8", "replace").strip()
+    url = proc.stdout.decode("utf-8", "replace").strip()
     if not GITHUB_HOST.match(url):
         return None
     found = GITHUB_URL.match(url)

@@ -9,7 +9,6 @@ import re
 from typing import List, Optional
 
 from . import gitutil
-from .docs import read_index
 from .errors import CheckError, Finding
 
 RULES_DIR = ".agents/rules"
@@ -97,13 +96,13 @@ def _field(block: str, name: str) -> Optional[str]:
 
 def check_rule_globs(ctx) -> List[Finding]:
     """Every `trigger: glob` rule must match at least one tracked file, so a rename cannot orphan it."""
-    paths = gitutil.index_paths(ctx.root)
+    paths = ctx.index_paths()
     rules = sorted(p for p in paths if p.startswith(RULES_DIR + "/") and p.endswith(".md") and "/" not in p[len(RULES_DIR) + 1:])
     if not rules:
         return []
     out = []  # type: List[Finding]
     for rule in rules:
-        block = _frontmatter(read_index(ctx.root, rule))
+        block = _frontmatter(ctx.staged_text(rule))
         if _field(block, "trigger") != "glob":
             continue
         values = [v for v in (_field(block, "globs"), _field(block, "glob")) if v]
@@ -127,7 +126,7 @@ SWIFT_MANIFEST = re.compile(r"^Package(@swift-[0-9.]+)?\.swift$")
 
 def check_swift_filenames(ctx) -> List[Finding]:
     out = []  # type: List[Finding]
-    for p in gitutil.index_paths(ctx.root):
+    for p in ctx.index_paths():
         if not p.endswith(".swift"):
             continue
         base = p.rsplit("/", 1)[-1]
@@ -148,6 +147,8 @@ def check_binary_media(ctx) -> List[Finding]:
     """Staged images, audio, video and archives fail unless `binary_allow` lists them. Off without that key."""
     allow = ctx.settings.data.get("binary_allow")
     if allow is None:
+        return []
+    if not any(BINARY_EXT.search(p) for p in ctx.staged_paths()):
         return []
     # Added or modified only: a rename of a file that is already tracked is not new media.
     paths = gitutil.split_z(gitutil.run(["diff", "--cached", "--name-only", "--diff-filter=AM", "-z"], ctx.root).stdout)
@@ -212,7 +213,7 @@ def wrap_verify_script(text: str) -> str:
 
 
 def check_verify_script(ctx) -> List[Finding]:
-    if VERIFY_SCRIPT not in gitutil.index_paths(ctx.root) or has_main_shape(read_index(ctx.root, VERIFY_SCRIPT)):
+    if VERIFY_SCRIPT not in ctx.index_paths() or has_main_shape(ctx.staged_text(VERIFY_SCRIPT)):
         return []
     f = Finding("verify-script", VERIFY_SCRIPT, 0, "the body is not run from a function: put it between a `%s` line and a `%s` "
                 "line and end the script with `%s`" % (WRAP_OPEN, WRAP_CLOSE, WRAP_CALL), "verify-script")

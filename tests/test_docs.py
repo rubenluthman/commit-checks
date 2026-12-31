@@ -1,10 +1,12 @@
 import os
-import types
+import shlex
+import shutil
+import tempfile
 from unittest import mock
 
-from commit_checks import gitutil
+from commit_checks import checks, gitutil, settings
 from commit_checks.errors import CheckError
-from support import Base
+from support import Base, path_with
 
 
 def record(n, status="Active", body="We do this.", title=None):
@@ -87,39 +89,90 @@ class LinkTests(Base):
         self.assertPasses(r.run("verify"))
 
 
-class ManyFilesTests(Base):
-    """One git call reads many files: each gets its own bytes, and an answer git cuts short is an error."""
+class ObjectsTests(Base):
+    """One git process reads many files: each gets its own bytes, and an answer git cuts short is an error."""
 
-    def staged(self):
+    def objects(self, root):
+        out = gitutil.Objects(root)
+        self.addCleanup(out.close)
+        return out
+
+    def fake(self, script):
+        """Objects of a git that is this shell script."""
+        folder = tempfile.mkdtemp(prefix="cc-fakegit-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        with open(os.path.join(folder, "git"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n" + script)
+        os.chmod(os.path.join(folder, "git"), 0o755)
+        patched = mock.patch.dict(os.environ, {"PATH": path_with(folder)})
+        patched.start()
+        self.addCleanup(patched.stop)
+        return self.objects("/")
+
+    def test_every_file_gets_its_own_staged_bytes(self):
         r = self.repo()
         files = {"plain.md": b"one\n", "empty.md": b"", "no newline.md": b"x", "å ö.md": "å\n".encode("utf-8"),
-                 "new\nline.md": b"odd\n", "bin.dat": b"\x00\n:plain.md missing\n\xff"}
+                 "new\nline.md": b"odd\n", "return\r": b"r\n", "bin.dat": b"\x00\n:plain.md missing\n\xff", "big.txt": b"0123456789\n" * 50000}
         for name, data in files.items():
             r.write(name, data, binary=True)
             r.git("add", "--", name)
         r.write("plain.md", b"only on disk\n", binary=True)
-        return r, files
+        objects = self.objects(r.root)
+        self.assertEqual(objects.blobs([":" + name for name in files]), list(files.values()))
+        self.assertEqual(objects.blobs([]), [])
+        self.assertEqual(objects.blob(":plain.md"), b"one\n")
 
-    def test_every_file_gets_its_own_staged_bytes(self):
-        r, files = self.staged()
-        self.assertEqual(gitutil.index_files(r.root, list(files)), files)
-        self.assertEqual(gitutil.index_files(r.root, ["plain.md"] * 2), {"plain.md": b"one\n"})
-        self.assertEqual(gitutil.index_files(r.root, []), {})
-
-    def test_a_path_git_does_not_have_is_an_error(self):
-        r, _ = self.staged()
-        for paths in (["gone.md"], ["plain.md", "gone.md"], ["gone\naway.md"], ["gone.md", "plain.md"]):
-            with self.subTest(paths=paths), self.assertRaises(CheckError):
-                gitutil.index_files(r.root, paths)
+    def test_what_git_does_not_have_is_none(self):
+        r = self.repo(commit_first=True)
+        r.stage("plain.md", "one\n")
+        objects = self.objects(r.root)
+        self.assertEqual(objects.blobs([":gone.md", ":plain.md", ":gone\naway.md", "HEAD:plain.md"]), [None, b"one\n", None, None])
+        head = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("tag", "-a", "v1.0.0", "-m", "x")
+        self.assertEqual(objects.commit("refs/tags/v1.0.0"), head)
+        self.assertIsNone(objects.commit("refs/tags/v2.0.0"))
+        ctx = checks.Context(r.root, settings.load(r.root))
+        self.addCleanup(ctx.objects.close)
+        with self.assertRaisesRegex(CheckError, "no content for gone.md"):
+            ctx.staged_texts(["plain.md", "gone.md"])
 
     def test_a_damaged_answer_is_an_error(self):
-        good = b"0a blob 3\nabc\n"
-        for name, data in (("empty", b""), ("cut", good[:-3]), ("no end", good[:-1]), ("more", good + b"x"), ("tree", b"0a tree 3\nabc\n")):
-            with self.subTest(name), mock.patch.object(gitutil, "run", return_value=types.SimpleNamespace(stdout=data)):
-                with self.assertRaises(CheckError):
-                    gitutil.index_files("/", ["a.md"])
-        with mock.patch.object(gitutil, "run", return_value=types.SimpleNamespace(stdout=good)):
-            self.assertEqual(gitutil.index_files("/", ["a.md"]), {"a.md": b"abc"})
+        for name, answer in (("empty", ""), ("half a header", "0a blob"), ("cut", "0a blob 3\\na"), ("no end", "0a blob 3\\nabc"),
+                             ("too long", "0a blob 3\\nabcd\\n"), ("another file", ":b.md missing\\n")):
+            with self.subTest(name), self.assertRaisesRegex(CheckError, "no content for a.md: broken"):
+                self.fake("echo broken >&2\nread -r name\nprintf '%s'\n" % answer).blob(":a.md")
+        self.assertEqual(self.fake("read -r name\nprintf '0a blob 3\\nabc\\n'\n").blob(":a.md"), b"abc")
+
+    def test_a_git_that_hangs_is_an_error(self):
+        objects = self.fake("exec sleep 60\n")
+        with mock.patch.object(gitutil, "GIT_TIMEOUT", 0.5), self.assertRaisesRegex(CheckError, "timed out"):
+            objects.blob(":a.md")
+
+
+class ProcessTests(Base):
+    """Every commit pays for each git process, so what several checks need is asked once."""
+
+    def test_a_commit_asks_git_each_question_once(self):
+        r = self.repo("public", commit_first=True, settings_extra={
+            "binary_allow": [], "release": {"source": {"type": "regex", "path": "v.py", "pattern": "V = (\\d+\\.\\d+\\.\\d+)"}}})
+        r.git("remote", "add", "origin", "https://github.com/own/proj.git")
+        r.stage("v.py", "V = 1.0.0\n")
+        r.stage("CHANGELOG.md", "# Changelog\n\n## [1.0.0] - 2026-01-01\n")
+        r.stage("README.md", "# Name\n")
+        r.stage("docs/decisions/001-one.md", record(1))
+        folder = tempfile.mkdtemp(prefix="cc-fakegit-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        log = os.path.join(folder, "log")
+        with open(os.path.join(folder, "git"), "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\necho "$*" >> %s\nexec %s "$@"\n' % (shlex.quote(log), shlex.quote(shutil.which("git"))))
+        os.chmod(os.path.join(folder, "git"), 0o755)
+        r.run("pre-commit", use_names=True, path=folder + os.pathsep + os.environ["PATH"])
+        with open(log, encoding="utf-8") as fh:
+            calls = fh.read().splitlines()
+        self.assertEqual(len(calls), len(set(calls)), calls)
+        for question in ("ls-files", "check-ignore", "cat-file", "remote", "grep --cached -I -n"):
+            self.assertEqual(sum(question in call for call in calls), 1, (question, calls))
+        self.assertFalse([call for call in calls if call.startswith("show")])
 
 
 class AdrTests(Base):
@@ -625,3 +678,8 @@ class DecisionCiteTests(Base):
         r.stage("src/main.swift", "// per D-012\n")
         self.assertBlocks(r.run("verify"), "FAIL adr-cites: src/main.swift:1 (D-012 has no decision record in docs/decisions)")
         self.assertBlocks(r.run("pre-commit"), "D-012 has no decision record")
+
+    def test_a_file_name_with_a_line_break_hides_no_citation(self):
+        r = self.decisions(2)
+        r.stage("odd\nname.txt", "fine D-001\nper D-012\n")
+        self.assertBlocks(r.run("pre-commit"), "FAIL adr-cites: odd\nname.txt:2 (D-012 has no decision record")

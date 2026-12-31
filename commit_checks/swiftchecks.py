@@ -11,7 +11,6 @@ import re
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from . import gitutil
-from .docs import read_index_files
 from .errors import CheckError, Finding
 
 SETTINGS_CHECK = "settings-keys"
@@ -318,13 +317,13 @@ def check_settings_keys(ctx) -> List[Finding]:
     conf = _config(ctx)
     if conf is None:
         return []
-    paths = [p for p in gitutil.index_paths(ctx.root) if any(fnmatch.fnmatchcase(p, g) for g in conf["paths"])]
+    paths = [p for p in ctx.index_paths() if any(fnmatch.fnmatchcase(p, g) for g in conf["paths"])]
     if not paths:
         raise CheckError("settings_keys.paths matches no tracked file")
     consts = {}  # type: Dict[str, List[Const]]
     per_file = []  # type: List[Tuple[str, List[Use]]]
     code = []  # type: List[str]
-    texts = read_index_files(ctx.root, paths)
+    texts = ctx.staged_texts(paths)
     for path in sorted(paths):
         text = texts[path]
         toks = tokenize(text)
@@ -375,16 +374,11 @@ PUBLIC_REASON = re.compile(r"//\s*public:\s*\S")
 
 
 def check_log_privacy(ctx) -> List[Finding]:
-    proc = gitutil.run(["grep", "--cached", "-I", "-n", "-z", "-F", "-e", "privacy:", "-e", "%{public", "--", "*.swift"],
-                       ctx.root, ok=(0, 1))
+    if not any(p.endswith(".swift") for p in ctx.index_paths()):
+        return []
     out = []  # type: List[Finding]
-    for row in proc.stdout.decode("utf-8", "surrogateescape").split("\n"):
-        if not row:
-            continue
-        parts = row.split("\0", 2)
-        if len(parts) != 3 or not parts[1].isdigit():
-            raise CheckError("unexpected git grep output")
-        path, number, line = parts[0], int(parts[1]), parts[2]
+    for path, number, data in gitutil.grep_index(ctx.root, ["-F", "-e", "privacy:", "-e", "%{public", "--", "*.swift"]):
+        line = data.decode("utf-8", "surrogateescape")
         m = PUBLIC_TRIGGER.search(line)
         if m and not PUBLIC_REASON.search(line, m.end()):
             f = Finding(LOG_CHECK, path, number,

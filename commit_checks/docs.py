@@ -4,11 +4,10 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
-from typing import Dict, List, NamedTuple, Set, Tuple
+from typing import Dict, List, NamedTuple, Sequence, Set, Tuple
 from urllib.parse import unquote
 
-from . import gitutil
-from .errors import CheckError, Finding
+from .errors import Finding
 
 INLINE = re.compile(r"\]\(\s*(<[^>\n]*>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:\s*(<[^>\n]*>|\S+)", re.M)
@@ -17,19 +16,9 @@ INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1", re.S)
 LINE_SUFFIX = re.compile(r":\d+(?::\d+)?$")
 
 
-def read_index(root: str, path: str) -> str:
-    """The staged content of one file."""
-    return gitutil.run(["show", ":" + path], root).stdout.decode("utf-8", "replace")
-
-
-def read_index_files(root: str, paths: List[str]) -> Dict[str, str]:
-    """The staged content of many files at once."""
-    return {p: data.decode("utf-8", "replace") for p, data in gitutil.index_files(root, paths).items()}
-
-
-def _index_lines(root: str, path: str) -> List[str]:
+def _index_lines(ctx, path: str) -> List[str]:
     """The lines of one staged file, without the empty one after the last newline."""
-    lines = read_index(root, path).replace("\r\n", "\n").split("\n")
+    lines = ctx.staged_text(path).replace("\r\n", "\n").split("\n")
     if lines[-1] == "":
         lines.pop()
     return lines
@@ -63,7 +52,7 @@ def _targets(text: str):
         yield m.group(1)
 
 
-def _known(paths: List[str]) -> Tuple[Set[str], Set[str]]:
+def _known(paths: Sequence[str]) -> Tuple[Set[str], Set[str]]:
     files = set(paths)
     dirs = set()
     for p in paths:
@@ -75,12 +64,12 @@ def _known(paths: List[str]) -> Tuple[Set[str], Set[str]]:
 
 def check_links(ctx) -> List[Finding]:
     """Relative Markdown links must point at tracked files or folders, with exact case."""
-    paths = gitutil.index_paths(ctx.root)
+    paths = ctx.index_paths()
     files, dirs = _known(paths)
     exclude = ctx.settings.data.get("links_exclude", [])
     out: List[Finding] = []
     checked = sorted(p for p in files if p.endswith(".md") and not any(fnmatch.fnmatchcase(p, pat) for pat in exclude))
-    texts = read_index_files(ctx.root, checked)
+    texts = ctx.staged_texts(checked)
     for f in checked:
         text = strip_code(texts[f])
         for raw in _targets(text):
@@ -133,7 +122,7 @@ ADR = Layout("docs/adr", 4, "ADR-")
 DECISIONS = Layout("docs/decisions", 3, "D-")
 
 
-def _layouts(paths: List[str]) -> List[Layout]:
+def layouts(paths: Sequence[str]) -> List[Layout]:
     """The layouts with a tracked file: none, one, or both (a move left half done)."""
     return [l for l in (ADR, DECISIONS) if any(p.startswith(l.folder + "/") for p in paths)]
 
@@ -152,13 +141,13 @@ VALE_DIRECTIVE = re.compile(r"^<!-- vale [^>]*-->\s*$")
 
 
 def check_adr_format(ctx) -> List[Finding]:
-    tracked = gitutil.index_paths(ctx.root)
-    layouts = _layouts(tracked)
-    if len(layouts) > 1:
+    tracked = ctx.index_paths()
+    used = layouts(tracked)
+    if len(used) > 1:
         return _both_folders(ctx, "adr-format")
-    if not layouts:
+    if not used:
         return []
-    layout = layouts[0]
+    layout = used[0]
     folder = layout.folder
     paths = [p for p in tracked if p.startswith(folder + "/") and "/" not in p[len(folder) + 1:]]
     if not paths:
@@ -168,7 +157,7 @@ def check_adr_format(ctx) -> List[Finding]:
     adrs: List[Dict[str, str]] = []
     seen: Set[str] = set()
     names = sorted(p[len(folder) + 1:] for p in paths if p != layout.index)
-    texts = read_index_files(ctx.root, paths)
+    texts = ctx.staged_texts(paths)
     for name in names:
         label = "%s/%s" % (folder, name)
         m = layout.file_name.match(name)
@@ -242,35 +231,27 @@ def check_adr_cites(ctx) -> List[Finding]:
     `docs/decisions/`) in a tracked text file names a record that exists. CHANGELOG.md records history and
     is skipped. A citation of another repository's record is written in words
     (`handbook decision record 19`) or covered by an `allow` entry."""
-    paths = gitutil.index_paths(ctx.root)
-    layouts = _layouts(paths)
-    if len(layouts) > 1:
+    paths = ctx.index_paths()
+    used = layouts(paths)
+    if len(used) > 1:
         return _both_folders(ctx, "adr-cites")
-    if not layouts:
+    if not used:
         return []
-    layout = layouts[0]
+    layout = used[0]
     prefix = layout.folder + "/"
     known = set()
     for p in paths:
         m = layout.file_name.match(p[len(prefix):]) if p.startswith(prefix) else None
         if m:
             known.add(m.group(1))
-    # -I skips binary files; exit 1 means no match; any other failure raises CheckError.
-    proc = gitutil.run(["grep", "--cached", "-I", "-n", "-z", "-E", "%s[0-9]{%d}" % (layout.prefix, layout.digits)], ctx.root, ok=(0, 1))
+    cited = re.compile(b"%s[0-9]{%d}" % (layout.prefix.encode("ascii"), layout.digits))
     out: List[Finding] = []
-    for hit in proc.stdout.split(b"\n"):
-        if not hit:
+    for path, number, line in ctx.marked_lines():
+        if path in CITE_SKIP or not cited.search(line):
             continue
-        parts = hit.split(b"\0", 2)  # path, line number, line text
-        if len(parts) != 3 or not parts[1].isdigit():
-            raise CheckError("cannot read git grep output")
-        path = parts[0].decode("utf-8", "surrogateescape")
-        if path in CITE_SKIP:
-            continue
-        text = parts[2].decode("utf-8", "replace")
-        for m in layout.cite.finditer(text):
+        for m in layout.cite.finditer(line.decode("utf-8", "replace")):
             if m.group(1) not in known:
-                f = Finding("adr-cites", path, int(parts[1]), "%s%s has no decision record in %s" % (layout.prefix, m.group(1), layout.folder), "adr-cites")
+                f = Finding("adr-cites", path, number, "%s%s has no decision record in %s" % (layout.prefix, m.group(1), layout.folder), "adr-cites")
                 if not ctx.allowed(f):
                     out.append(f)
     return out
@@ -334,10 +315,10 @@ def _has_title(body: List[Tuple[int, str]]) -> bool:
 
 def check_readme_shape(ctx) -> List[Finding]:
     """The root README keeps one shape: a title first, no badges, no rules, short, license last."""
-    paths = gitutil.index_paths(ctx.root)
+    paths = ctx.index_paths()
     if README not in paths:
         return []
-    lines = _index_lines(ctx.root, README)
+    lines = _index_lines(ctx, README)
     body = _outside_code(lines)
     out: List[Finding] = []
 
@@ -379,9 +360,9 @@ GATE_LINE = re.compile(r"^- (?:`[^`]+` \()?`(?:\./)?scripts/verify_commit\.sh`\)
 
 def check_agents_shape(ctx) -> List[Finding]:
     """The root AGENTS.md keeps one shape: title, one paragraph, Commands with two set lines, Rules, short."""
-    if AGENTS not in gitutil.index_paths(ctx.root):
+    if AGENTS not in ctx.index_paths():
         return []
-    lines = _index_lines(ctx.root, AGENTS)
+    lines = _index_lines(ctx, AGENTS)
     headings = [(n, t[3:].strip()) for n, t in _outside_code(lines) if t.startswith("## ")]
     out: List[Finding] = []
 
@@ -430,11 +411,11 @@ WATCH = re.compile(r"\bWatch: +\S")
 
 def check_roadmap_watch(ctx) -> List[Finding]:
     """Every top-level item under `## Waiting` in the root ROADMAP.md says who notices when its wait is over."""
-    if ROADMAP not in gitutil.index_paths(ctx.root):
+    if ROADMAP not in ctx.index_paths():
         return []
     items: List[Tuple[int, List[str]]] = []  # each item's first line number, and its lines
     waiting = in_item = False
-    for number, text in _outside_code(_index_lines(ctx.root, ROADMAP)):
+    for number, text in _outside_code(_index_lines(ctx, ROADMAP)):
         if SECTION_HEADING.match(text):
             waiting, in_item = bool(WAITING_HEADING.match(text)), False
         elif waiting and TOP_ITEM.match(text):

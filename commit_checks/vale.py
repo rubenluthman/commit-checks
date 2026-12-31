@@ -85,7 +85,7 @@ def check_vale(ctx) -> List[Finding]:
     conf = ctx.settings.data.get("vale", {})
     globs = conf.get("globs", ["*.md"])
     exclude = conf.get("exclude", [])
-    tracked = gitutil.index_paths(ctx.root)
+    tracked = ctx.index_paths()
     chosen = [p for p in tracked if any(fnmatch.fnmatchcase(p, g) for g in globs) and not any(fnmatch.fnmatchcase(p, e) for e in exclude)]
     if not chosen:
         return []

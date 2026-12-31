@@ -8,7 +8,6 @@ import sys
 from typing import List, Optional, Set, Tuple
 
 from . import changes, gitutil
-from .docs import read_index
 from .errors import CheckError, Finding
 
 PRESETS = {
@@ -93,10 +92,10 @@ def version_sources(conf) -> List[dict]:
 
 def _versions(ctx, source, text: Optional[str] = None, key: str = "release.source") -> Set[str]:
     path = source["path"]
-    if path not in set(gitutil.index_paths(ctx.root)):
+    if path not in ctx.index_paths():
         raise CheckError("%s file is not tracked: %s" % (key, path))
     if text is None:
-        text = read_index(ctx.root, path)
+        text = ctx.staged_text(path)
     return versions_in_text(source, text)
 
 
@@ -132,9 +131,9 @@ def _check_build(ctx, build, version: str) -> List[Finding]:
     path = build.get("path")
     if not path:
         raise CheckError("release.build needs a path")
-    if path not in set(gitutil.index_paths(ctx.root)):
+    if path not in ctx.index_paths():
         raise CheckError("release.build file is not tracked: " + path)
-    staged = _build_numbers(build, read_index(ctx.root, path), path)
+    staged = _build_numbers(build, ctx.staged_text(path), path)
     if len(staged) != 1:
         return [Finding("versions", path, 0, "the build number holds more than one value", "versions")]
     now = next(iter(staged))
@@ -147,10 +146,10 @@ def _check_build(ctx, build, version: str) -> List[Finding]:
     if best is None:
         return []
     tag = best[1]
-    old = gitutil.run(["show", "%s:%s" % (tag, path)], ctx.root, ok=(0, 128))
-    if old.returncode != 0:
+    old = ctx.objects.blob("%s:%s" % (tag, path))
+    if old is None:
         return []
-    before = _build_numbers(build, old.stdout.decode("utf-8", "replace"), "%s at %s" % (path, tag))
+    before = _build_numbers(build, old.decode("utf-8", "replace"), "%s at %s" % (path, tag))
     if len(before) != 1:
         raise CheckError("the build number holds more than one value in %s at %s" % (path, tag))
     then = next(iter(before))
@@ -164,9 +163,9 @@ def _check_build(ctx, build, version: str) -> List[Finding]:
 
 
 def _changelog_top(ctx, path: str) -> Optional[str]:
-    if path not in set(gitutil.index_paths(ctx.root)):
+    if path not in ctx.index_paths():
         return None
-    m = HEADING.search(read_index(ctx.root, path))
+    m = HEADING.search(ctx.staged_text(path))
     return (m.group(1) or m.group(2)) if m else ""
 
 
@@ -199,10 +198,10 @@ def check_versions(ctx) -> List[Finding]:
     if conf.get("build"):
         out.extend(_check_build(ctx, conf["build"], version))
     # A version that changed in this commit must not reuse an existing release tag.
-    head = gitutil.run(["show", "HEAD:" + conf["source"]["path"]], ctx.root, ok=(0, 128))
-    if head.returncode == 0:
+    head = ctx.objects.blob("HEAD:" + conf["source"]["path"])
+    if head is not None:
         try:
-            before = _versions(ctx, conf["source"], head.stdout.decode("utf-8", "replace"))
+            before = _versions(ctx, conf["source"], head.decode("utf-8", "replace"))
         except CheckError:
             before = set()
         if before and before != versions:
@@ -211,11 +210,10 @@ def check_versions(ctx) -> List[Finding]:
                     out.append(Finding("versions", conf["source"]["path"], 0, "version %s is already released as tag %s" % (version, tag), "versions"))
     tagged_here = False
     for tag in ("v" + version, version):
-        proc = gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % tag], ctx.root, ok=(0, 1))
-        if proc.returncode != 0:
+        tagged = ctx.objects.commit("refs/tags/" + tag)
+        if tagged is None:
             continue
         tagged_here = True
-        tagged = proc.stdout.decode().strip()
         changed = gitutil.split_z(gitutil.run(["diff", "--cached", "--name-only", "-z", "--no-renames", tagged], ctx.root).stdout)
         globs = conf.get("code", ["*"])
         docs = ctx.settings.data.get("docs_only")

@@ -152,6 +152,13 @@ class TestSavedIndex(Base):
         self.assertNotIn("only-own", self.paths(r.root, env))
         self.assertIn("only-saved", self.paths(r.path("sub"), env, gitutil.staged_added_paths))
 
+    def test_its_repository_is_looked_up_once(self):
+        r, env = self.saved()
+        with mock.patch.object(gitutil, "_spawn", side_effect=gitutil._spawn) as spawn:
+            for _ in range(3):
+                self.assertIn("only-saved", self.paths(r.root, env))
+        self.assertEqual([call.args[0][0] for call in spawn.call_args_list], ["rev-parse"] + ["ls-files"] * 3)
+
     def test_another_repository_ignores_it(self):
         r, env = self.saved()
         other = self.repo()

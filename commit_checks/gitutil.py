@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import Collection, Dict, List, Optional
+import tempfile
+import threading
+from typing import Collection, Dict, List, Optional, Tuple
 
 from .errors import CheckError
 
@@ -20,7 +22,8 @@ def clean_env() -> dict:
 
 def _subcommand(args: List[str]) -> str:
     """The git subcommand without its flags, for error text."""
-    return next((a for a in args if not a.startswith("-")), "")
+    rest = args[2:] if args[:1] == ["-c"] else args
+    return next((a for a in rest if not a.startswith("-")), "")
 
 
 def _spawn(args: List[str], cwd: str, env: dict, input_bytes: Optional[bytes] = None, timeout: int = GIT_TIMEOUT):
@@ -30,6 +33,9 @@ def _spawn(args: List[str], cwd: str, env: dict, input_bytes: Optional[bytes] = 
         raise CheckError("git is not installed")
     except subprocess.TimeoutExpired:
         raise CheckError("git timed out: git " + _subcommand(args))
+
+
+_git_dirs: Dict[Tuple[str, Optional[str]], str] = {}  # (folder, GIT_DIR) -> its git folder, which no run moves
 
 
 def _saved_index(cwd: str, env: dict) -> Optional[str]:
@@ -43,25 +49,31 @@ def _saved_index(cwd: str, env: dict) -> Optional[str]:
         raise CheckError("COMMIT_CHECKS_INDEX is set without COMMIT_CHECKS_INDEX_REPO")
     if os.path.realpath(index) == os.path.join(os.path.realpath(saved_for), "index"):
         return None  # a repository's usual index: git reads it anyway, and it need not exist yet
-    proc = _spawn(["rev-parse", "--absolute-git-dir"], cwd, env)
-    if proc.returncode == 128:  # not a repository, so not the saved one
-        return None
-    if proc.returncode != 0:
-        raise CheckError("git rev-parse failed (%d)" % proc.returncode)
-    git_dir = os.path.realpath(proc.stdout.decode("utf-8", "surrogateescape").rstrip("\n"))
-    if git_dir != os.path.realpath(saved_for):
+    folder = (os.path.abspath(cwd), env.get("GIT_DIR"))
+    if folder not in _git_dirs:
+        proc = _spawn(["rev-parse", "--absolute-git-dir"], cwd, env)
+        if proc.returncode == 128:  # not a repository, so not the saved one
+            return None
+        if proc.returncode != 0:
+            raise CheckError("git rev-parse failed (%d)" % proc.returncode)
+        _git_dirs[folder] = os.path.realpath(proc.stdout.decode("utf-8", "surrogateescape").rstrip("\n"))
+    if _git_dirs[folder] != os.path.realpath(saved_for):
         return None
     if not os.path.isfile(index):  # git would read a missing index as an empty one, and every staged check would pass
         raise CheckError("the index saved in COMMIT_CHECKS_INDEX is gone: %s" % index)
     return index
 
 
-def run(args: List[str], cwd: str, input_bytes: Optional[bytes] = None, ok=(0,), timeout: int = GIT_TIMEOUT):
+def _git_env(cwd: str) -> dict:
     env = clean_env()
     index = _saved_index(cwd, env)
     if index:
         env["GIT_INDEX_FILE"] = index
-    proc = _spawn(args, cwd, env, input_bytes, timeout)
+    return env
+
+
+def run(args: List[str], cwd: str, input_bytes: Optional[bytes] = None, ok=(0,), timeout: int = GIT_TIMEOUT):
+    proc = _spawn(args, cwd, _git_env(cwd), input_bytes, timeout)
     if proc.returncode not in ok:
         err = proc.stderr.decode("utf-8", "replace").strip()[:300]
         raise CheckError("git %s failed (%d): %s" % (_subcommand(args), proc.returncode, err))
@@ -122,28 +134,108 @@ def index_paths(root: str) -> List[str]:
     return split_z(run(["ls-files", "-z"], root).stdout)
 
 
-def index_files(root: str, paths: List[str]) -> Dict[str, bytes]:
-    """The staged content of every path, read by one git process. A path git can't give is an error, never left out."""
-    # git takes one name a line, so a path that holds a newline gets a call of its own.
-    out = {p: run(["show", ":" + p], root).stdout for p in paths if "\n" in p}
-    asked = [p for p in paths if p not in out]
-    if not asked:
-        return out
-    data = run(["cat-file", "--batch"], root, "".join(":%s\n" % p for p in asked).encode("utf-8", "surrogateescape")).stdout
-    at = 0
-    for path in asked:
-        end = data.find(b"\n", at)
-        header = data[at:end].split(b" ") if end >= 0 else []
-        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
-            raise CheckError("git cat-file gave no content for %s" % path)
-        start, at = end + 1, end + 1 + int(header[2])
-        if data[at:at + 1] != b"\n":
-            raise CheckError("git cat-file cut %s short" % path)
-        out[path] = data[start:at]
-        at += 1
-    if at != len(data):
-        raise CheckError("git cat-file gave more than was asked for")
+def grep_index(root: str, args: List[str]) -> List[Tuple[str, int, bytes]]:
+    """(path, line number, line) of every line of the staged text files that `git grep` matches."""
+    data = run(["grep", "--cached", "-I", "-n", "-z"] + args, root, ok=(0, 1)).stdout
+    out, at = [], 0
+    while at < len(data):
+        path_end = data.find(b"\0", at)
+        number_end = data.find(b"\0", path_end + 1)
+        end = data.find(b"\n", number_end + 1)
+        number = data[path_end + 1:number_end]
+        if min(path_end, number_end, end) < 0 or not number.isdigit():
+            raise CheckError("cannot read git grep output")
+        out.append((data[at:path_end].decode("utf-8", "surrogateescape"), int(number), data[number_end + 1:end]))
+        at = end + 1
     return out
+
+
+class Objects:
+    """Reads what the index and the commits hold through one `git cat-file --batch`, which starts at the first question
+    and runs until `close`. A name is what git takes: `:path` for a staged file, `HEAD:path`, `refs/tags/v1.0.0`."""
+
+    def __init__(self, root: str):
+        self.root = root
+        self._proc: Optional[subprocess.Popen] = None
+        self._said = None  # the file that takes git's error text
+        self._late = False
+
+    def blob(self, name: str) -> Optional[bytes]:
+        """A file's content, or None when git has no such file."""
+        return self.blobs([name])[0]
+
+    def blobs(self, names: List[str]) -> List[Optional[bytes]]:
+        found = self._ask(names)
+        return [f[2] if f is not None and f[1] == b"blob" else None for f in found]
+
+    def commit(self, name: str) -> Optional[str]:
+        """The full ID of the commit a name leads to, or None."""
+        found = self._ask([name + "^{commit}"])[0]
+        return found[0].decode("ascii") if found is not None else None
+
+    def _ask(self, names: List[str]) -> List[Optional[Tuple[bytes, bytes, bytes]]]:
+        if not names:
+            return []
+        if self._proc is None:
+            self._said = tempfile.TemporaryFile()
+            try:
+                self._proc = subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.root, stdin=subprocess.PIPE,
+                                              stdout=subprocess.PIPE, stderr=self._said, env=_git_env(self.root))
+            except FileNotFoundError:
+                raise CheckError("git is not installed")
+        timer = threading.Timer(GIT_TIMEOUT, self._stop)
+        timer.start()
+        try:
+            return [self._one(name) for name in names]
+        finally:
+            timer.cancel()
+
+    def _stop(self) -> None:
+        self._late = True
+        self._proc.kill()
+
+    def _one(self, name: str) -> Optional[Tuple[bytes, bytes, bytes]]:
+        """One question and its answer: (object ID, type, content), or None when git has no such object."""
+        if "\n" in name or name.endswith("\r"):  # git takes one name a line, so this one gets a process of its own
+            proc = run(["show", name], self.root, ok=(0, 128))
+            return (b"", b"blob", proc.stdout) if proc.returncode == 0 else None
+        asked = name.encode("utf-8", "surrogateescape")
+        try:
+            self._proc.stdin.write(asked + b"\n")
+            self._proc.stdin.flush()
+        except OSError:
+            raise self._broken(name)
+        header = self._proc.stdout.readline()
+        if header == asked + b" missing\n":
+            return None
+        parts = header.rstrip(b"\n").split(b" ")
+        if not header.endswith(b"\n") or len(parts) != 3 or not parts[2].isdigit():
+            raise self._broken(name)
+        size = int(parts[2])
+        data = self._proc.stdout.read(size + 1)
+        if len(data) != size + 1 or data[size:] != b"\n":
+            raise self._broken(name)
+        return parts[0], parts[1], data[:size]
+
+    def _broken(self, name: str) -> CheckError:
+        if self._late:
+            return CheckError("git timed out: git cat-file")
+        self._said.seek(0)
+        err = self._said.read().decode("utf-8", "replace").strip()[:300]
+        return CheckError("git cat-file gave no content for %s%s" % (name.lstrip(":"), ": " + err if err else ""))
+
+    def close(self) -> None:
+        proc, said, self._proc, self._said = self._proc, self._said, None, None
+        if proc is not None:
+            proc.kill()  # it only reads, and one that hangs must not hold up the end of the run
+            proc.stdout.close()
+            try:
+                proc.stdin.close()
+            except OSError:  # it had already stopped
+                pass
+            proc.wait()
+        if said is not None:
+            said.close()
 
 
 def export_paths(root: str, paths: List[str], dest: str) -> None:

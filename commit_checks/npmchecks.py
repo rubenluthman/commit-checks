@@ -6,7 +6,6 @@ import os
 import sys
 from typing import List
 
-from . import gitutil
 from .errors import CheckError, Finding
 
 LOCKFILE = "package-lock.json"
@@ -37,7 +36,7 @@ def _installed_version(pkg_json: str):
 
 
 def check_npm_installed(ctx) -> List[Finding]:
-    locks = [p for p in gitutil.index_paths(ctx.root) if p == LOCKFILE or p.endswith("/" + LOCKFILE)]
+    locks = [p for p in ctx.index_paths() if p == LOCKFILE or p.endswith("/" + LOCKFILE)]
     out: List[Finding] = []
     for rel in sorted(locks):
         folder = os.path.dirname(rel)

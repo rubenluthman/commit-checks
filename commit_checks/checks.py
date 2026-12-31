@@ -8,7 +8,6 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-import subprocess
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import archive, cisecret, docs, engine, gitutil, history, npmchecks, privaterepos, release, releasetested, repochecks, rules, swiftchecks, testgate, vale
@@ -30,9 +29,13 @@ GITHUB_COMMITTER = re.compile(r"^noreply@github\.com$")
 FILE_NAME = "the file's name holds a private name"
 REF_NAME = "the name of the tag or branch holds a private name"
 
+MARKERS = ["<" * 7, ">" * 7]
+MARKER = re.compile(rb"^(<{7}|>{7})( |$)")
+
 
 class Context:
-    """One run: the repository, its settings, and where the text to scan comes from."""
+    """One run: the repository, its settings, and where the text to scan comes from. What several checks need from git
+    is asked once and kept, because each git process is paid for at every commit. Nothing in a run may stage a file."""
 
     def __init__(self, root: str, settings: Settings, source: str = "snapshot", message: Optional[str] = None,
                  revspec: Optional[str] = None, commits: Optional[List[str]] = None):
@@ -51,6 +54,42 @@ class Context:
         self.ref: Optional[str] = None  # pre-push: the tag or branch that the range is pushed to
         self.refs: List[Tuple[str, str]] = []  # release-tested: (remote ref, local sha) of the push
         self.notices: List[str] = []  # lines to print beside a pass
+        self.objects = gitutil.Objects(root)
+        self._index_paths: Optional[Tuple[str, ...]] = None
+        self._staged_paths: Optional[Tuple[str, ...]] = None
+        self._marked_lines: Optional[List[Tuple[str, int, bytes]]] = None
+
+    def index_paths(self) -> Tuple[str, ...]:
+        """Every tracked path."""
+        if self._index_paths is None:
+            self._index_paths = tuple(gitutil.index_paths(self.root))
+        return self._index_paths
+
+    def staged_paths(self) -> Tuple[str, ...]:
+        """The paths this commit adds or changes; a moved file counts under its new path."""
+        if self._staged_paths is None:
+            self._staged_paths = tuple(gitutil.staged_added_paths(self.root))
+        return self._staged_paths
+
+    def staged_texts(self, paths: List[str]) -> Dict[str, str]:
+        """The staged content of these files. A file git can't give is an error, never left out."""
+        out = {}
+        for path, data in zip(paths, self.objects.blobs([":" + p for p in paths])):
+            if data is None:
+                raise CheckError("git cat-file gave no content for %s" % path)
+            out[path] = data.decode("utf-8", "replace")
+        return out
+
+    def staged_text(self, path: str) -> str:
+        return self.staged_texts([path])[path]
+
+    def marked_lines(self) -> List[Tuple[str, int, bytes]]:
+        """Every staged line that holds a merge marker or the start of a decision record's citation. One search for
+        both checks, which judge the lines: reading every file is the slowest step in a large repository."""
+        if self._marked_lines is None:
+            words = MARKERS + [layout.prefix for layout in docs.layouts(self.index_paths())]
+            self._marked_lines = gitutil.grep_index(self.root, ["-F"] + [a for w in words for a in ("-e", w)])
+        return self._marked_lines
 
     def private_names(self) -> List[str]:
         """The private-names rule applies only to public and going-public repositories."""
@@ -88,9 +127,9 @@ class Context:
         """The names this run makes public beside the text, each with what a finding says about it."""
         paths = []  # type: List[str]
         if self.source == "staged":
-            paths = gitutil.staged_added_paths(self.root)
+            paths = list(self.staged_paths())
         elif self.source == "snapshot":
-            paths = gitutil.index_paths(self.root)
+            paths = list(self.index_paths())
         elif self.source == "range":
             paths = gitutil.range_paths(self.root, self.revspec or "")
         out = dict.fromkeys(paths, FILE_NAME)
@@ -135,7 +174,7 @@ def _secret_file_match(path: str) -> bool:
 
 
 def check_secret_files(ctx: Context) -> List[Finding]:
-    paths = gitutil.staged_added_paths(ctx.root) if ctx.source == "staged" else gitutil.index_paths(ctx.root)
+    paths = ctx.staged_paths() if ctx.source == "staged" else ctx.index_paths()
     out = []
     for p in paths:
         if _secret_file_match(p):
@@ -145,28 +184,20 @@ def check_secret_files(ctx: Context) -> List[Finding]:
     return out
 
 
-MARKER = r"^(<{7}|>{7})( |$)"
-
-
 def check_conflict_markers(ctx: Context) -> List[Finding]:
-    proc = gitutil.run(["grep", "--cached", "-I", "-l", "-z", "-E", "-e", MARKER], ctx.root, ok=(0, 1))
-    if proc.returncode == 1:
-        return []
-    out = [Finding("conflict-markers", p, 0, "leftover merge marker", "conflict-markers") for p in gitutil.split_z(proc.stdout)]
+    paths = dict.fromkeys(path for path, _number, line in ctx.marked_lines() if MARKER.match(line))
+    out = [Finding("conflict-markers", p, 0, "leftover merge marker", "conflict-markers") for p in paths]
     return [f for f in out if not ctx.allowed(f)]
 
 
 def check_gitignore_baseline(ctx: Context) -> List[Finding]:
-    out = []
-    for sample in GITIGNORE_SAMPLES:
-        proc = subprocess.run(
-            ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "-q", "--no-index", sample],
-            cwd=ctx.root, capture_output=True, env=gitutil.clean_env(), timeout=60,
-        )
-        if proc.returncode == 1:
-            out.append(Finding("gitignore-baseline", ".gitignore", 0, "does not ignore " + sample, "gitignore-baseline"))
-        elif proc.returncode != 0:
-            raise CheckError("git check-ignore failed for " + sample)
+    proc = gitutil.run(["-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "-z", "--stdin"], ctx.root,
+                       "".join(s + "\0" for s in GITIGNORE_SAMPLES).encode("ascii"), ok=(0, 1))
+    ignored = gitutil.split_z(proc.stdout)
+    if bool(ignored) != (proc.returncode == 0) or not set(ignored) <= set(GITIGNORE_SAMPLES):
+        raise CheckError("cannot read git check-ignore output")
+    out = [Finding("gitignore-baseline", ".gitignore", 0, "does not ignore " + s, "gitignore-baseline")
+           for s in GITIGNORE_SAMPLES if s not in ignored]
     return [f for f in out if not ctx.allowed(f)]
 
 
@@ -357,6 +388,9 @@ MODES: Dict[str, List[str]] = {
 
 def run_mode(mode: str, ctx: Context) -> List[Finding]:
     findings: List[Finding] = []
-    for name in MODES[mode]:
-        findings += CHECKS[name](ctx)
+    try:
+        for name in MODES[mode]:
+            findings += CHECKS[name](ctx)
+    finally:
+        ctx.objects.close()
     return findings

@@ -2,6 +2,9 @@
 
 ## [0.15.5] - Unreleased
 
+- **Speed:** the checks before a commit start about a third as many processes and take about half the time.
+- **File names:** a line break in a file's name no longer stops `adr-cites` or `log-privacy` with an error; the file is checked like any other.
+
 ## [0.15.4] - 2026-12-31
 
 - **Private names:** a push from a public or going-public repository is refused when it names [a private repository of your account](docs/checks.md#the-names-of-your-private-repositories-are-private), also one the list lacks. Names that may show, everywhere or only in repositories you name, go in `private-names-allowed`; create it before you move to this release.
