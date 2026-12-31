@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.15.6] - Unreleased
+## [0.15.6] - 2026-12-31
 
 - **Package lists:** `roll-out` and `pins` refuse a list that still uses the old name `ai-output-evals`; write `model-works`.
 - **New check, `changelog-length`:** it holds the changelog's unreleased section to [limits you set](docs/checks.md#unreleased-changelog-entries-stay-short) on the number of bullets and the characters in each. It is off until you set one.
