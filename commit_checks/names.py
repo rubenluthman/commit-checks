@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import List
+from typing import FrozenSet, List
 
 from .errors import CheckError
 
@@ -24,6 +24,21 @@ def parse(text: str) -> List[str]:
 def list_path() -> str:
     """The local list file, whether or not it exists."""
     return os.path.expanduser(os.environ.get(ENV_FILE) or DEFAULT_FILE)
+
+
+def published_commits() -> FrozenSet[str]:
+    """The full commit IDs in the file beside the list, one a line, `#` for comments. The file may be missing."""
+    path = list_path() + "-published"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            ids = [line.split("#")[0].strip() for line in parse(fh.read())]
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeDecodeError):
+        raise CheckError("cannot read %s, the published commits" % path) from None
+    if not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", i) for i in ids):
+        raise CheckError("%s holds a line that is not a full commit ID" % path)
+    return frozenset(ids)
 
 
 def load(required: bool) -> List[str]:
@@ -66,8 +81,8 @@ def entry_numbers(lines: List[str]) -> List[int]:
 def for_repository(settings) -> List[str]:
     """The list for one repository: without the lines that match its whole own name (settings `own_name`).
 
-    The only caller of `load`. A line is skipped whole, so one line must name one project. A line that
-    Python cannot read, or an own name that no line matches, is an error; no message quotes a line.
+    A line is skipped whole, so one line must name one project. A line that Python cannot read, or an own name that
+    no line matches, is an error; no message quotes a line.
     """
     names = load(required=True)
     own = settings.data.get("own_name")

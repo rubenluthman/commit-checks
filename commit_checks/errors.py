@@ -15,3 +15,4 @@ class Finding(NamedTuple):
     detail: str  # a rule name or a short reason; never the matched text
     rule: str = ""
     text: Optional[str] = None  # matched text; used for allowances, never printed
+    commit: str = ""  # the full ID of the commit it was found in, where the scan knows it

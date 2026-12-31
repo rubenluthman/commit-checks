@@ -159,7 +159,8 @@ def to_findings(entries: List[dict], base: Optional[str]) -> List[Finding]:
         if rules.builtin_allowed(rule, text) or rules.is_plist_key_noise(rule, full):
             continue
         line = _dig(entry, "location", "start_line")
-        out.append(Finding(rules.category(rule), path, line if isinstance(line, int) else 0, rule, rule, text))
+        out.append(Finding(rules.category(rule), path, line if isinstance(line, int) else 0, rule, rule, text,
+                           str(_dig(entry, "attributes", "git.sha") or "")))
     return out
 
 

@@ -13,7 +13,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | secrets | API keys, tokens and private-key headers (including OpenAI, Anthropic, GitHub, AWS, Stripe, Google, Slack, npm, Cloudflare and Resend shapes), in files and commit messages |
 | home paths | `/Users/name/`, `/home/name/` and the equivalent of a developer folder under a home directory |
 | emails | Addresses in content, except noreply, example and allowed ones |
-| private names | Names from a private list kept outside the repository, in text and in the names of files, tags and branches (public and going-public repositories only) |
+| private names | Names from a private list kept outside the repository, and [the names of your private repositories on GitHub](docs/checks.md#the-names-of-your-private-repositories-are-private), in text and in the names of files, tags and branches (public and going-public repositories only) |
 | secret files | `.env*`, `.dev.vars*`, `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.mobileprovision`, `id_*` and similar |
 | conflict markers | Merge markers left in files |
 | `.gitignore` baseline | A `.gitignore` that does not ignore the secret file names above |

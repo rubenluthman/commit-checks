@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import Dict, List, Optional
+from typing import Collection, Dict, List, Optional
 
 from .errors import CheckError
 
@@ -104,9 +104,17 @@ def staged_added_paths(root: str) -> List[str]:
     return split_z(out)
 
 
-def range_paths(root: str, revspec: str) -> List[str]:
-    """Every path the commits of a range add or change, each once; a merge counts for what it changes itself."""
-    out = run(["log", "-c", "--name-only", "--diff-filter=ACMR", "--no-renames", "--format=", "-z"] + revspec.split(), root).stdout
+def range_paths(root: str, revspec: str, without: Collection[str] = ()) -> List[str]:
+    """Every path the commits of a range add or change, each once; a merge counts for what it changes itself.
+    `without` leaves out what these commits, given by full ID, change."""
+    args, given = revspec.split(), None
+    if without:
+        ids = run(["rev-list"] + args, root).stdout.decode("ascii").split()
+        given = "".join(i + "\n" for i in ids if i not in without).encode("ascii")
+        if not given:
+            return []
+        args = ["--no-walk", "--stdin"]
+    out = run(["log", "-c", "--name-only", "--diff-filter=ACMR", "--no-renames", "--format=", "-z"] + args, root, given).stdout
     return list(dict.fromkeys(split_z(out)))
 
 

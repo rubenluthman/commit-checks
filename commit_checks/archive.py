@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from typing import List
 
-from . import checks, engine, names
+from . import checks, engine, privaterepos
 from .errors import CheckError, Finding
 from .settings import Settings
 
@@ -53,14 +53,14 @@ def extract(archive: str, dest: str) -> List[str]:
     return members
 
 
-def scan_archive(archive: str, settings: Settings) -> List[Finding]:
+def scan_archive(archive: str, settings: Settings, root: str) -> List[Finding]:
     if not os.path.isfile(archive):
         raise CheckError("archive not found: " + archive)
     with tempfile.TemporaryDirectory(prefix="commit-checks-archive-") as tmp:
         members = extract(archive, tmp)
-        pn = names.for_repository(settings) if settings.strict else []
+        pn = privaterepos.all_names(root, settings) if settings.strict else []
         found = engine.scan_dir(tmp, pn, dict.fromkeys(members, checks.FILE_NAME) if pn else {})
-    out = list(found)
+    out = privaterepos.explain(found, root)
     for member in members:
         base = member.rstrip("/").rsplit("/", 1)[-1]
         if checks._secret_file_match(member):

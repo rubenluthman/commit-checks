@@ -11,7 +11,7 @@ import re
 import subprocess
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import archive, cisecret, docs, engine, gitutil, history, names, npmchecks, release, releasetested, repochecks, rules, swiftchecks, testgate, vale
+from . import archive, cisecret, docs, engine, gitutil, history, npmchecks, privaterepos, release, releasetested, repochecks, rules, swiftchecks, testgate, vale
 from .errors import CheckError, Finding
 from .settings import Settings
 
@@ -56,7 +56,7 @@ class Context:
         """The private-names rule applies only to public and going-public repositories."""
         if not self.settings.strict:
             return []
-        return names.for_repository(self.settings)
+        return privaterepos.all_names(self.root, self.settings)
 
     def text_findings(self) -> List[Finding]:
         """Run the text scan once; the four text checks each take their share."""
@@ -81,7 +81,7 @@ class Context:
                     found = engine.scan_dir(snap, pn, names_of)
             else:
                 raise CheckError("unknown scan source " + self.source)
-            self._text = [f for f in found if not self.allowed(f)]
+            self._text = privaterepos.explain([f for f in found if not self.allowed(f)], self.root)
         return self._text
 
     def _names(self) -> Dict[str, str]:
@@ -333,7 +333,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "ci-secret": lambda ctx: cisecret.check(ctx),
     "release-tested": lambda ctx: releasetested.check(ctx),
     "npm-installed": lambda ctx: npmchecks.check_npm_installed(ctx),
-    "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings)],
+    "archive": lambda ctx: [f for p in ctx.archives for f in archive.scan_archive(p, ctx.settings, ctx.root)],
     "history": lambda ctx: history.scan_history(ctx),
 }
 

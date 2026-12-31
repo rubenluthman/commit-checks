@@ -7,7 +7,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
-from . import changes, checks, decisions, gitutil, lastrun, pinreport, release, releasecmd, rollout, settings, testgate, tools
+from . import changes, checks, decisions, gitutil, lastrun, pinreport, privaterepos, release, releasecmd, rollout, settings, testgate, tools
 from .errors import CheckError, Finding
 
 USAGE = """usage: commit-checks MODE
@@ -16,11 +16,13 @@ USAGE = """usage: commit-checks MODE
   pre-push              scan every pushed commit that no remote has yet, and every pushed annotated tag (the pre-push hook; reads refs on stdin);
                         with a `test` setting, also require the pushed tree to have passed it (see `passed record`);
                         in a public repository whose workflow reads the private-names secret, require that secret;
+                        in a public or going-public repository, ask GitHub for the names of the account's private repositories;
                         a push to the default branch says when that branch's last finished CI run on GitHub failed
   verify                scan an exact copy of the staged snapshot, and check the repository set-up
   ci                    verify, for CI; scans COMMIT_CHECKS_RANGE too when set
   scan-archive FILE...  scan a release archive (tar, tgz or zip) before it is published
-  history               scan the whole history (every commit, message, author and tag), as for a repository about to go public
+  history               scan the whole history (every commit, message, author and tag), as for a repository about to go public;
+                        a commit in the private-names-published file may keep names, home paths and addresses
   roll-out --list FILE --pin NAME=vX.Y.Z|latest ... [--only NAME ... [--apply [--push]]] [--log-dir DIR] [--approve NAME ...]
                         move every listed consumer to release tags of the shared packages
                         (commit-checks, judarn, markdown-engine, apple-dev-support, model-works, typeface-production);
@@ -185,6 +187,9 @@ def _run(argv: List[str]) -> int:
         ctx.pushed = [ref for ref, _sha in refs]
         if refs:  # a push that only deletes starts no CI run
             findings += checks.CHECKS["ci-secret"](ctx)
+            if conf.strict:
+                for line in privaterepos.refresh(root):
+                    sys.stderr.write(line + "\n")
         findings += release.check_pushed_tags(ctx, refs)
         tags = release.pushed_tag_objects(root, refs)
         if tags:

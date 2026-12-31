@@ -2,6 +2,9 @@
 
 ## [0.15.4] - Unreleased
 
+- **Private names:** a push from a public or going-public repository is refused when it names [a private repository of your account](docs/checks.md#the-names-of-your-private-repositories-are-private), also one the list lacks. Names that may show, everywhere or only in repositories you name, go in `private-names-allowed`; create it before you move to this release.
+- **`history`:** a finding gives its commit, and [commits you list as published](docs/checks.md#published-commits) may keep private names, home paths and addresses.
+
 ## [0.15.3] - 2026-12-30
 
 - **Releases:** a version tag waits until its code [has passed its tests on GitHub](docs/checks.md#a-release-waits-for-its-tests-on-github); `release` asks before it starts.

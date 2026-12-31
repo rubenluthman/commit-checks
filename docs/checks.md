@@ -64,6 +64,28 @@ The `roadmap-watch` check reads the staged root `ROADMAP.md` on commit, in `veri
 
 A step that waits for something outside the project is forgotten unless something looks for that event. The check sees that a watch is named, not that it exists.
 
+## The names of your private repositories are private
+
+The private-names list is kept by hand, so a repository made yesterday is missing from it. In a public or going-public repository on github.com, `pre-push` therefore asks `gh repo list` for the repositories of the signed-in account, and the check refuses text that names a private one, listed or not. The question takes about a second. The answer is kept beside the list, in `private-names-github.json`, and `pre-commit`, `commit-msg`, `verify`, `history` and `scan-archive` use it without asking again.
+
+A name counts as a whole word, in any case, with any or no mark where it has a `-`, `_` or `.`: `quiet-otter` is also `quiet_otter` and `QuietOtter`. The words "quiet otter", and a name inside a longer word, need a line on the list.
+
+These pass:
+
+- the repository's own name;
+- `.github`, and a repository named after the account;
+- a name in `private-names-allowed`, a file beside the list with one repository name per line and `#` for comments. A name that is an ordinary word, or that you show on purpose, goes there. `quiet-otter in heron plover` lets the name show only in the repositories `heron` and `plover`; any other line of several words is an error. The finding says `names a private repository`, and never which one.
+
+No answer from GitHub never refuses a push. A `NOTICE` says why there was none, and that the push was checked against the last answer, with its age, or against the list alone. A repository of an account other than the one `gh` is signed in to is checked against the list alone, without a notice.
+
+CI cannot ask, because its token sees one repository. It reads the list in the secret, which the answer never changes, so a new private repository does not make the secret old. A name goes on the list when CI must refuse it too, for example because some pushes come from a machine without the hooks.
+
+## Published commits
+
+`history` also reads commits that are already public. A name that became private or was listed later stays in them, because taking it out would rewrite published history. To accept such a commit, add its full ID, which the finding gives, to `private-names-published`, a file beside the list with one ID per line and `#` for comments. For a finding on a file's name, `git log --all --format=%H -- <path>` gives the IDs.
+
+`history` then reports no private name, home path or email address in that commit's changes, file names and message. A secret there is still a finding, because it works until someone revokes it. The file stays on your machine, because a public list of these commits would point at the names. No other check reads it: a push skips commits that a remote already has.
+
 ## The CI secret is checked before a push
 
 A public repository fails every CI run of the `private-names` check without its `COMMIT_CHECKS_PRIVATE_NAMES` secret, and an old secret misses newly listed names, or still refuses a name that has left the list. So `pre-push` checks the secret before it scans, when all of these hold:

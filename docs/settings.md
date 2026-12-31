@@ -83,6 +83,14 @@ It fails when a key in code is in no list, when a `live` key is no longer in cod
 
 One regular expression per line in Go's RE2 syntax (no lookahead, no backreference), case-insensitive, `#` for comments. A line the scanner cannot read stops every scan with an error that gives the line's place in the list, comments and blank lines not counted, and never quotes it. The list lives outside every repository: `~/.config/commit-checks/private-names` on a developer machine, or the `COMMIT_CHECKS_PRIVATE_NAMES` secret in CI. A public or going-public repository fails when the list is missing or empty.
 
+Three files beside the list add to it, and each may be missing. Their names are the list's, with an ending:
+
+| File | Holds |
+|---|---|
+| `private-names-github.json` | The names of your private repositories, as GitHub last gave them; `pre-push` writes it. See [docs/checks.md](checks.md#the-names-of-your-private-repositories-are-private) |
+| `private-names-allowed` | Names of private repositories that may show, one per line; `NAME in REPOSITORY …` limits where |
+| `private-names-published` | Full IDs of public commits that `history` accepts, one per line. See [docs/checks.md](checks.md#published-commits) |
+
 ### A repository's own name
 
 A private project written as going public is on the list, and would fail on its own name in nearly every file. Set `own_name` in `.commit-checks.json` to the project's name, one non-empty string:
