@@ -521,46 +521,6 @@ class TestPipPin(PinTypeBase):
                 self.assertEqual(self.pip_runs(root), [])
 
 
-class TestRenamedPackage(PinTypeBase):
-    OLD = "ai-output-evals"
-
-    def evals(self, packages, **extra):
-        return self.app("evals-app", {"scripts/eval.sh": SHELL % {"tag": "v1.0.0", "commit": self.sha["v1.0.0"]}},
-                        packages, **extra)
-
-    def test_a_list_that_uses_the_old_name_still_moves_the_pin_and_runs_the_gate(self):
-        root = self.evals([self.OLD], files={self.OLD: "scripts/eval.sh"}, checks={self.OLD: ["sh", "-c", "echo x > .git/check-ran"]})
-        write(os.path.join(self.tmp, "gate.py"), "open('gate-ran', 'w').close()\n"
-              "print('{\"evals-app\": {\"decision\": \"go\", \"reason\": \"ok\"}}')\n")
-        lst = self.write_list({"gates": {self.OLD: [sys.executable, "gate.py"]}})
-        proc = self.roll(None, "--apply", list_path=lst, pins={"model-works": "v1.1.0"})
-        self.assertPasses(proc)
-        self.assertTrue(os.path.exists(os.path.join(self.tmp, "gate-ran")))
-        self.assertIn(self.sha["v1.1.0"], read(os.path.join(root, "scripts/eval.sh")))
-        self.assertTrue(os.path.exists(os.path.join(root, ".git/check-ran")))
-
-    def test_a_table_that_holds_both_names_is_refused(self):
-        self.evals(["model-works"], files={"model-works": "scripts/eval.sh"})
-        entry = self.consumers[-1]
-        for key, value in (("files", "scripts/eval.sh"), ("checks", ["true"]), ("gates", ["true"]), ("packages", None)):
-            with self.subTest(key):
-                before = dict(entry)
-                extra = {}
-                if key == "gates":
-                    extra = {"gates": {self.OLD: value, "model-works": value}}
-                elif key == "packages":
-                    entry["packages"] = [self.OLD, "model-works"]
-                else:
-                    entry[key] = {self.OLD: value, "model-works": value}
-                self.assertErrors(self.pins("model-works", extra=extra), "twice")
-                entry.clear()
-                entry.update(before)
-
-    def test_the_old_name_is_not_accepted_on_the_command_line(self):
-        self.evals([self.OLD], files={self.OLD: "scripts/eval.sh"})
-        self.assertErrors(self.go(self.OLD, "v1.1.0"), "model-works")
-
-
 class TestListKeys(PinTypeBase):
     def check(self, mutate, text=None, ok=False):
         self.consumers.clear()
@@ -604,6 +564,13 @@ class TestListKeys(PinTypeBase):
                 self.assertErrors(proc, "needs one of")
                 self.assertIn("apple-dev-support", proc.stderr)
                 self.assertNotIn(old, proc.stderr.split("needs one of", 1)[-1])
+
+    def test_the_old_name_of_model_works_is_unknown_everywhere(self):
+        old = "ai-output-evals"
+        self.check(lambda e, x: e.update(packages=[old]), "unknown package " + old)
+        self.check(lambda e, x: e.update(files={old: "scripts/eval.sh"}), "files names an unknown package " + old)
+        self.check(lambda e, x: e.update(checks={old: ["true"]}), "checks names an unknown package " + old)
+        self.check(lambda e, x: x.update(gates={old: ["true"]}), "gates names an unknown package: " + old)
 
     def test_files(self):
         self.check(lambda e, x: e.update(files={"model-works": "scripts/eval.sh"}), ok=True)
