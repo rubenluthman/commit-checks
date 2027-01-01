@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.15.8] - Unreleased
+## [0.15.8] - 2027-01-01
 
 - **`release --wait [MINUTES]`:** waits until [every GitHub run on the commit](docs/checks.md#waiting-for-the-runs) has ended, then releases, or stops when one failed, never came or GitHub stays silent. The limit is 120 minutes unless you give one.
 
