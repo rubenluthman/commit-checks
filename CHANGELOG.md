@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.15.7] - Unreleased
+
 ## [0.15.6] - 2026-12-31
 
 - **Package lists:** `roll-out` and `pins` refuse a list that still uses the old name `ai-output-evals`; write `model-works`.
