@@ -2,6 +2,8 @@
 
 ## [0.15.7] - Unreleased
 
+- **New check, `session-links`:** a commit or tag message that [links to an AI session](docs/checks.md#a-message-links-to-no-ai-session) is refused, such as the `Claude-Session:` line Claude Code adds. `Co-Authored-By:` still passes.
+
 ## [0.15.6] - 2026-12-31
 
 - **Package lists:** `roll-out` and `pins` refuse a list that still uses the old name `ai-output-evals`; write `model-works`.

@@ -99,6 +99,12 @@ No answer from GitHub never refuses a push. A `NOTICE` says why there was none, 
 
 CI cannot ask, because its token sees one repository. It reads the list in the secret, which the answer never changes, so a new private repository does not make the secret old. A name goes on the list when CI must refuse it too, for example because some pushes come from a machine without the hooks.
 
+## A message links to no AI session
+
+Claude Code can end a commit message with a `Claude-Session:` line, a link to the session it was written in. A session is private unless someone shares it, so to other readers the link is dead, and it stays in the history for good. `commit-msg` refuses a message with such a line, or with a `claude.ai/code/session_…` address anywhere in it, and `pre-push` does the same for the messages of pushed commits and annotated tags. The check runs in private repositories too, because their history goes along when they become public. Commits that are already on the remote's default branch are left alone.
+
+`Co-Authored-By:` and every other trailer pass. To keep Claude Code from writing the line, set [`attribution.sessionUrl`](https://code.claude.com/docs/en/settings-reference#attribution-sessionurl) to `false` in its settings. To allow such links, add an `allow` entry for the rule `session-links` with the path `*`.
+
 ## Published commits
 
 `history` also reads commits that are already public. A name that became private or was listed later stays in them, because taking it out would rewrite published history. To accept such a commit, add its full ID, which the finding gives, to `private-names-published`, a file beside the list with one ID per line and `#` for comments. For a finding on a file's name, `git log --all --format=%H -- <path>` gives the IDs.

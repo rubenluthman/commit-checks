@@ -35,6 +35,7 @@ How each check scans is in [docs/checks.md](docs/checks.md).
 | versions | A CHANGELOG whose top release differs from the version source; a `release.also` source that holds another version; a build number (`release.build`) not higher than at the highest release tag; code changed under a released tag (files `docs_only` counts as docs never count). A shallow clone that may lack the tag prints a notice |
 | release tags | Lightweight release tags |
 | commit messages | Subjects that are not Conventional Commits |
+| session links | A commit or tag message with a `Claude-Session:` line or a link to a Claude Code session. See [docs/checks.md](docs/checks.md#a-message-links-to-no-ai-session) |
 | settings keys | Swift apps with a `settings_keys` setting: a stored-setting key that is not registered, a registered key gone from the code, a retired key whose migration is missing |
 | installed npm packages | In a repository with a tracked `package-lock.json`, a package in `node_modules` beside it whose version differs from the lockfile, or that is missing or has an unreadable `package.json` (`npm ci` fixes it). Optional packages npm skipped pass; a missing `node_modules` gives a notice. Reads the files only: no npm, no network |
 | rule globs | A `.agents/rules/*.md` rule with `trigger: glob` whose `globs` or `glob` (comma list, braces expand) matches no tracked file. A pattern without `/` matches file names at any depth; one with `/` matches from the repository root, and `**` spans folders. Runs only when the repository tracks such rules |

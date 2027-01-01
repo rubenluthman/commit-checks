@@ -444,6 +444,65 @@ class ReleaseTagTests(Base):
         self.assertErrors(proc, "")
 
 
+class SessionLinkTests(Base):
+    CHECK = "session-links"
+    LINK = "https://claude.ai/code/session_" + "01abc"
+
+    def msg(self, r, text):
+        r.write("MSG", text)
+        return r.run("commit-msg", r.path("MSG"))
+
+    def push(self, r, new, old, ref="refs/heads/main"):
+        return r.run("pre-push", stdin="%s %s %s %s\n" % (ref, new, ref, old))
+
+    def test_a_link_to_a_session_fails(self):
+        r = self.repo()
+        for body in ("Claude-Session: " + self.LINK, "Co-Authored-By: A <noreply@a.test>\nclaude-session: x", "  Claude-Session : x", "Made in %s." % self.LINK):
+            with self.subTest(body=body):
+                self.assertBlocks(self.msg(r, "fix: x\n\n%s\n" % body), "FAIL session-links: commit message")
+
+    def test_other_trailers_and_words_about_the_line_pass(self):
+        r = self.repo()
+        for body in ("Co-Authored-By: A <noreply@a.test>\nSigned-off-by: A <noreply@a.test>", "Refuse a Claude-Session: line.",
+                     "See https://claude.ai/code and its docs.", "# A comment git drops: " + self.LINK):
+            with self.subTest(body=body):
+                self.assertPasses(self.msg(r, "fix: x\n\n%s\n" % body))
+
+    def test_a_repository_can_allow_it(self):
+        r = self.repo()
+        r.settings(allow=[{"rule": "session-links", "path": "*", "reason": "the links are meant"}])
+        self.assertPasses(self.msg(r, "fix: x\n\nClaude-Session: x\n"))
+
+    def test_each_pushed_message_is_read(self):
+        r = self.repo(commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.stage("a.txt", "x\n")
+        bad = r.commit("fix: x\n\nClaude-Session: x")
+        r.stage("b.txt", "y\n")
+        new = r.commit("fix: y")
+        proc = self.push(r, new, base)
+        self.assertBlocks(proc, "FAIL session-links: commit " + bad[:7])
+        self.assertEqual(proc.stderr.count("FAIL session-links"), 1, proc.stderr)
+        self.assertPasses(self.push(r, new, bad))  # the remote has the bad commit already
+
+    def test_the_default_branch_gets_none_from_another_branch(self):
+        r = self.repo(commit_first=True)
+        base = r.git("rev-parse", "HEAD").stdout.strip()
+        r.git("update-ref", "refs/remotes/origin/main", base)
+        r.stage("a.txt", "x\n")
+        new = r.commit("fix: x\n\nClaude-Session: x")
+        r.git("update-ref", "refs/remotes/origin/work", new)
+        self.assertBlocks(self.push(r, new, base), "FAIL session-links")
+
+    def test_a_pushed_tag_message_is_read(self):
+        r = self.repo(commit_first=True)
+        for name, body, blocked in (("v0.1.0", "feat: first\n\nClaude-Session: x", True), ("v0.1.1", "feat: first", False)):
+            with self.subTest(name=name):
+                r.git("tag", "-a", name, "-m", body)
+                proc = self.push(r, r.git("rev-parse", name).stdout.strip(), "0" * 40, "refs/tags/" + name)
+                self.assertBlocks(proc, "FAIL session-links: tag messages") if blocked else self.assertPasses(proc)
+
+
 class CommitMessageTests(Base):
     CHECK = "conventional-commits"
 

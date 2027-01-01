@@ -279,6 +279,23 @@ def check_author_emails(ctx: Context) -> List[Finding]:
     return found
 
 
+SESSION_LINK = re.compile(r"^[ \t]*Claude-Session[ \t]*:|\bclaude\.ai/code/session_\w", re.I | re.M)
+
+
+def check_session_links(ctx: Context) -> List[Finding]:
+    """No commit or tag message links to an AI session. Other trailers, such as Co-Authored-By, are free."""
+    if ctx.source == "range":
+        # Two control characters that no message holds part the commits, and a commit's ID from its message.
+        log = gitutil.run(["log", "--format=%x1e%h%x1f%B"] + (ctx.revspec or "").split(), ctx.root).stdout.decode("utf-8", "replace")
+        texts = [("commit " + sha, text) for sha, _sep, text in (part.partition("\x1f") for part in log.split("\x1e")[1:])]
+    else:
+        lines = [l for l in (ctx.message or "").split("\n") if ctx.source == "tags" or not l.startswith("#")]
+        texts = [("tag messages" if ctx.source == "tags" else "commit message", "\n".join(lines))]
+    found = [Finding("session-links", label, 0, "links to an AI session, which is private: take the link out", "session-links")
+             for label, text in texts if SESSION_LINK.search(text)]
+    return [f for f in found if not ctx.allowed(f)]
+
+
 def check_loader_current(ctx: Context) -> List[Finding]:
     """The repository's loader must be the pinned release's template, byte for byte."""
     if ctx.settings.is_self:
@@ -341,6 +358,7 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
     "gitignore-baseline": check_gitignore_baseline,
     "hooks-installed": check_hooks_installed,
     "author-emails": check_author_emails,
+    "session-links": check_session_links,
     "loader-current": check_loader_current,
     "visibility": check_visibility,
     "links": lambda ctx: docs.check_links(ctx),
@@ -370,14 +388,14 @@ CHECKS: Dict[str, Callable[[Context], List[Finding]]] = {
 }
 
 TEXT = ["secrets", "home-paths", "emails", "private-names"]
-TAGS = TEXT + ["author-emails"]  # pre-push: the annotated tags of the push
+TAGS = TEXT + ["author-emails", "session-links"]  # pre-push: the annotated tags of the push
 MODES: Dict[str, List[str]] = {
     "scan-archive": ["archive"],
     "history": ["history"],
     "pre-commit": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "author-emails", "links", "adr-format", "adr-cites", "readme-shape", "agents-shape", "roadmap-watch", "versions", "changelog-length",
                   "settings-keys", "log-privacy", "rule-globs", "swift-filenames", "binary-media", "dashes-plain", "verify-script", "npm-installed"],
-    "commit-msg": TEXT + ["conventional-commits"],
-    "pre-push": TEXT + ["author-emails", "conventional-commits"],
+    "commit-msg": TEXT + ["conventional-commits", "session-links"],
+    "pre-push": TEXT + ["author-emails", "conventional-commits", "session-links"],
     "verify": TEXT + ["secret-files", "conflict-markers", "gitignore-baseline", "hooks-installed", "loader-current", "links",
                       "adr-format", "adr-cites", "readme-shape", "agents-shape", "roadmap-watch", "versions", "changelog-length", "release-tags", "vale", "settings-keys", "log-privacy", "rule-globs", "swift-filenames",
                       "binary-media", "dashes-plain", "verify-script", "npm-installed"],
