@@ -34,9 +34,10 @@ USAGE = """usage: commit-checks MODE
   open [X.Y.Z] [--owner-agreed] [--dry-run]
                         open the next version (next patch, or the one given): set the version files named in
                         `release` and rename the changelog's Unreleased heading, in one `chore(release): open X.Y.Z` commit
-  release [-m SUBJECT] [--owner-agreed] [--dry-run]
+  release [-m SUBJECT] [--wait [MINUTES]] [--owner-agreed] [--dry-run]
                         release the open version: check the tree and origin, run scripts/verify_commit.sh, date the heading,
-                        commit, tag (message = subject), push main and the tag in one atomic push, and confirm the remote tag is HEAD
+                        commit, tag (message = subject), push main and the tag in one atomic push, and confirm the remote tag is HEAD;
+                        --wait first waits for GitHub's runs on the commit to end, 120 minutes at most unless given
   install-tools         install the pinned betterleaks and Vale from their release archives, checked by SHA-256
                         (into COMMIT_CHECKS_TOOLS_DIR, else ~/.cache/commit-checks/tools); run once per machine
   decisions rename [--apply]

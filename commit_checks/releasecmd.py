@@ -22,16 +22,17 @@ BRANCH = "main"
 VERIFY = "scripts/verify_commit.sh"
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 PUSH_TIMEOUT = 600
+WAIT_MINUTES = 120
 
 OPEN_USAGE = "usage: commit-checks open [X.Y.Z] [--owner-agreed] [--dry-run]"
-RELEASE_USAGE = "usage: commit-checks release [-m SUBJECT] [--owner-agreed] [--dry-run]"
+RELEASE_USAGE = "usage: commit-checks release [-m SUBJECT] [--wait [MINUTES]] [--owner-agreed] [--dry-run]"
 
 
 def _out(args: List[str], root: str, ok=(0,), timeout: int = gitutil.GIT_TIMEOUT) -> str:
     return gitutil.run(args, root, ok=ok, timeout=timeout).stdout.decode("utf-8", "replace").strip()
 
 
-def _parse(argv: List[str], usage: str, flags: Dict[str, bool], takes_version: bool, takes_message: bool):
+def _parse(argv: List[str], usage: str, flags: Dict[str, int], takes_version: bool, takes_message: bool):
     version = None
     message = None
     i = 0
@@ -39,6 +40,13 @@ def _parse(argv: List[str], usage: str, flags: Dict[str, bool], takes_version: b
         a = argv[i]
         if a in flags:
             flags[a] = True
+            if a == "--wait":
+                flags[a] = WAIT_MINUTES
+                if i + 1 < len(argv) and re.match(r"[0-9]+$", argv[i + 1]):
+                    i += 1
+                    flags[a] = int(argv[i])
+                    if not flags[a]:
+                        raise CheckError(usage)
         elif a == "-m" and takes_message and i + 1 < len(argv):
             i += 1
             message = argv[i]
@@ -285,10 +293,8 @@ def _undo(root: str, paths: List[str]) -> None:
     gitutil.run(["restore", "--staged", "--worktree", "--source=HEAD", "--"] + paths, root)
 
 
-def release_main(argv: List[str], cwd: str) -> int:
-    flags = {"--owner-agreed": False, "--dry-run": False}
-    _v, message = _parse(argv, RELEASE_USAGE, flags, False, True)
-    root = gitutil.toplevel(cwd)
+def _ready(root: str, agreed: bool) -> Tuple[str, str, str, str, str]:
+    """(version, changelog path, its text, tag, HEAD) when this checkout can be released; raises CheckError when not."""
     conf, sources, changelog = _config(root)
     paths = []
     for p in [s["path"] for s in sources] + [changelog]:
@@ -296,7 +302,7 @@ def release_main(argv: List[str], cwd: str) -> int:
             paths.append(p)
     texts = {p: _read(root, p) for p in paths}
     version = _current_version(sources, texts)
-    _guard_major(version, flags["--owner-agreed"])
+    _guard_major(version, agreed)
     _require_main(root)
     status = _out(["status", "--porcelain"], root)
     if status:
@@ -311,8 +317,7 @@ def release_main(argv: List[str], cwd: str) -> int:
     tag = _tag_name(root, version)
     if gitutil.run(["rev-parse", "-q", "--verify", "refs/tags/" + tag], root, ok=(0, 1)).returncode == 0:
         raise CheckError("tag %s already exists locally" % tag)
-    verify = os.path.join(root, VERIFY)
-    if not os.access(verify, os.X_OK):
+    if not os.access(os.path.join(root, VERIFY), os.X_OK):
         raise CheckError("%s is missing or not executable" % VERIFY)
     gitutil.run(["fetch", "--quiet", ORIGIN], root, timeout=PUSH_TIMEOUT)
     if _out(["ls-remote", "--tags", ORIGIN, "refs/tags/" + tag], root, timeout=PUSH_TIMEOUT):
@@ -323,24 +328,38 @@ def release_main(argv: List[str], cwd: str) -> int:
         raise CheckError("%s/%s not found" % (ORIGIN, BRANCH))
     if head != remote:
         raise CheckError("HEAD (%s) is not %s/%s (%s); pull or push first" % (head[:7], ORIGIN, BRANCH, remote[:7]))
+    return version, changelog, texts[changelog], tag, head
+
+
+def release_main(argv: List[str], cwd: str) -> int:
+    flags = {"--owner-agreed": False, "--dry-run": False, "--wait": False}
+    _v, message = _parse(argv, RELEASE_USAGE, flags, False, True)
+    root = gitutil.toplevel(cwd)
+    ready = _ready(root, flags["--owner-agreed"])
+    version, changelog, text, tag, head = ready
+    subject = message or "chore(release): " + version
+    if not release.CONVENTIONAL.match(subject):
+        raise CheckError("subject must look like type(scope): summary, got: " + subject)
     from . import releasetested
+    if flags["--wait"]:
+        releasetested.wait(root, settings.load(root).data, tag, head, flags["--wait"])
+        if _ready(root, flags["--owner-agreed"]) != ready:
+            raise CheckError("the checkout or %s/%s changed during the wait; run the command again" % (ORIGIN, BRANCH))
     stops, notices = releasetested.hold(root, settings.load(root).data, [(tag, head)])
     for line in notices:
         sys.stderr.write(line + "\n")
     if stops:  # asked before the long verify run; the push asks again
         raise CheckError("\n".join(stops))
-    subject = message or "chore(release): " + version
-    if not release.CONVENTIONAL.match(subject):
-        raise CheckError("subject must look like type(scope): summary, got: " + subject)
     today = datetime.date.today().isoformat()
-    dated = texts[changelog][:first.start()] + "## [%s] - %s" % (first.group(1), today) + texts[changelog][first.end():]
+    first = VERSIONED.search(text)
+    dated = text[:first.start()] + "## [%s] - %s" % (version, today) + text[first.end():]
     if flags["--dry-run"]:
         sys_out("would release %s: verify, date the heading %s, commit %r, tag %s, push %s and the tag together (atomic)" % (version, today, subject, tag, BRANCH))
         return 0
     # Verify the clean tree, before the heading is dated: with only the changelog changed, a script that skips its
     # tests for docs-only changes would skip them here. The release commit's own hooks check the dated heading.
     try:
-        verified = subprocess.run([verify], cwd=root).returncode == 0
+        verified = subprocess.run([os.path.join(root, VERIFY)], cwd=root).returncode == 0
     except OSError as exc:
         raise CheckError("cannot run %s: %s" % (VERIFY, exc))
     if not verified:

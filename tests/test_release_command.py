@@ -1,11 +1,17 @@
+import contextlib
 import datetime
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+from unittest import mock
 
-from support import Base
+from support import Base, env_for
+
+from commit_checks import gitutil, releasecmd, releasetested
+from commit_checks.errors import CheckError
 
 TODAY = datetime.date.today().isoformat()
 CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n- work\n\n## [0.2.3] - 2026-01-01\n\n- old\n"
@@ -248,40 +254,110 @@ class ReleaseTests(OpenReleaseBase):
         self.assertEqual(subprocess.run(["git", "rev-parse", "main"], cwd=self.origin, capture_output=True, text=True).stdout.strip(), head)
         self.assertIn(head, proc.stdout)
 
-    def test_code_that_has_not_passed_on_github_stops_it_before_the_tests(self):
-        """The origin is on github.com for Git and `gh`; a fake ssh serves it from the local bare repository."""
+    def on_github(self):
+        """An opened version on github.com, for Git and `gh`: a fake ssh serves it from the local bare repository."""
         r = self.npm_repo(verify="touch ../ran-%s; exit 0" % os.getpid())
-        ran = os.path.join(os.path.dirname(r.root), "ran-%d" % os.getpid())
-        self.addCleanup(lambda: os.path.exists(ran) and os.remove(ran))
+        self.ran = os.path.join(os.path.dirname(r.root), "ran-%d" % os.getpid())
+        self.addCleanup(lambda: os.path.exists(self.ran) and os.remove(self.ran))
         r.stage(".github/workflows/ci.yml", "on: push\njobs: {}\n")
-        code = r.commit("ci: add the workflow")
+        self.code = r.commit("ci: add the workflow")
         self.assertPasses(r.run("open"))
         r.git("push", "-q", "origin", "main")
-        fakes = tempfile.mkdtemp(prefix="cc-fakegh-")
-        self.addCleanup(shutil.rmtree, fakes, True)
+        self.fakes = tempfile.mkdtemp(prefix="cc-fakegh-")
+        self.addCleanup(shutil.rmtree, self.fakes, True)
         scripts = {"ssh": 'case "$*" in *receive-pack*) exec git receive-pack "%s" ;; *) exec git upload-pack "%s" ;; esac\n' % (self.origin, self.origin),
-                   "gh": '[ "$1" = run ] && echo "[]" || cat "%s/runs"\n' % fakes}
+                   "gh": '[ "$1" = run ] && echo "[]" && exit\necho "$@" >> "%s/calls"\ncat "%s/runs"\n' % (self.fakes, self.fakes)}
         for name, body in scripts.items():
-            with open(os.path.join(fakes, name), "w") as fh:
+            with open(os.path.join(self.fakes, name), "w") as fh:
                 fh.write("#!/bin/sh\n" + body)
-            os.chmod(os.path.join(fakes, name), 0o755)
-        r.git("config", "core.sshCommand", os.path.join(fakes, "ssh"))
+            os.chmod(os.path.join(self.fakes, name), 0o755)
+        r.git("config", "core.sshCommand", os.path.join(self.fakes, "ssh"))
         r.git("remote", "set-url", "origin", "git@github.com:own/proj.git")
-        path = fakes + os.pathsep + os.environ["PATH"]
+        self.path = self.fakes + os.pathsep + os.environ["PATH"]
+        return r
+
+    def answer(self, status, conclusion, sha=None):
+        with open(os.path.join(self.fakes, "runs"), "w") as fh:
+            json.dump({"total_count": 1, "workflow_runs": [{
+                "head_sha": sha or self.code, "status": status, "conclusion": conclusion, "html_url": "https://x/1", "id": 1, "run_attempt": 1,
+                "path": ".github/workflows/ci.yml", "event": "push", "head_branch": "main"}]}, fh)
+
+    def test_code_that_has_not_passed_on_github_stops_it_before_the_tests(self):
+        r = self.on_github()
+        head = r.git("rev-parse", "HEAD").stdout.strip()
+        self.answer("in_progress", None)
+        self.assertErrors(r.run("release", path=self.path), "v0.2.4: ci.yml is still running on this code")
+        self.assertFalse(os.path.exists(self.ran))
+        self.assertEqual((r.git("rev-parse", "HEAD").stdout.strip(), r.git("tag").stdout), (head, ""))
+        self.answer("completed", "success")
+        self.assertPasses(r.run("release", path=self.path))
+        self.assertTrue(os.path.exists(self.ran))
+        self.assertEqual(self.remote_tag("v0.2.4"), r.git("rev-parse", "HEAD").stdout.strip())
+
+    def waiting(self, r, *args, pause):
+        """`release --wait` in this process, with `pause` in place of the time between two looks."""
+        with mock.patch.dict(os.environ, env_for(path=self.path), clear=True), mock.patch.object(releasetested, "_pause", pause), \
+                mock.patch.object(releasecmd, "_git_stream", gitutil.run), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return releasecmd.release_main(["--wait"] + list(args), r.root)
+
+    def test_wait_releases_once_the_run_has_passed(self):
+        r = self.on_github()
+        head = r.git("rev-parse", "HEAD").stdout.strip()
+        ran = []
+
+        def pause(_seconds):
+            ran.append(os.path.exists(self.ran))
+            self.answer("completed", "success", head)
+
+        self.answer("in_progress", None, head)
+        self.assertEqual(self.waiting(r, "30", "--dry-run", pause=pause), 0)
+        self.assertEqual(r.git("tag").stdout, "")
+        self.answer("in_progress", None, head)
+        self.assertEqual(self.waiting(r, pause=pause), 0)
+        self.assertEqual(ran, [False] * 4)
+        self.assertEqual(self.remote_tag("v0.2.4"), r.git("rev-parse", "HEAD").stdout.strip())
+
+    def test_wait_stops_when_a_run_fails_or_the_checkout_changes(self):
+        r = self.on_github()
         head = r.git("rev-parse", "HEAD").stdout.strip()
 
-        def answer(status, conclusion):
-            with open(os.path.join(fakes, "runs"), "w") as fh:
-                json.dump({"workflow_runs": [{"head_sha": code, "status": status, "conclusion": conclusion, "html_url": "https://x/1"}]}, fh)
+        def dirty():
+            r.write("stray.txt", "x\n")
+            self.answer("completed", "success", head)
 
-        answer("in_progress", None)
-        self.assertErrors(r.run("release", path=path), "v0.2.4: ci.yml is still running on this code")
-        self.assertFalse(os.path.exists(ran))
-        self.assertEqual((r.git("rev-parse", "HEAD").stdout.strip(), r.git("tag").stdout), (head, ""))
-        answer("completed", "success")
-        self.assertPasses(r.run("release", path=path))
-        self.assertTrue(os.path.exists(ran))
-        self.assertEqual(self.remote_tag("v0.2.4"), r.git("rev-parse", "HEAD").stdout.strip())
+        def moved():
+            r.stage("more.txt", "x\n")
+            r.commit("feat: add more")
+            subprocess.run(["git", "fetch", "-q", r.root, "main:main"], cwd=self.origin, check=True)
+            self.answer("completed", "success", head)
+
+        for change, text in ((lambda: self.answer("completed", "failure", head), "did not pass"), (dirty, "not clean"), (moved, "changed during the wait")):
+            with self.subTest(text=text):
+                steps = [change]
+                self.answer("in_progress", None, head)
+                with self.assertRaisesRegex(CheckError, text):
+                    self.waiting(r, pause=lambda _seconds: steps and steps.pop()())
+                self.assertFalse(os.path.exists(self.ran))
+                self.assertEqual(r.git("tag").stdout, "")
+                r.git("clean", "-fdq")
+
+    def test_what_can_fail_at_once_fails_before_the_wait(self):
+        r = self.on_github()
+        self.answer("in_progress", None)
+        text = self.read(r, "CHANGELOG.md")
+        for args, change, said in ((("-m", "released it"), None, "type(scope)"), ((), ("stray.txt", "x\n"), "not clean"),
+                                   ((), ("CHANGELOG.md", text.replace("Unreleased", TODAY)), "already has a date"),
+                                   ((), ("CHANGELOG.md", text.replace("0.2.4", "0.2.5")), "does not name version"),
+                                   (("0",), None, "usage:"), (("soon",), None, "usage:")):
+            with self.subTest(said=said, args=args):
+                if change:
+                    r.write(*change)
+                    if change[0] == "CHANGELOG.md":
+                        r.git("commit", "-q", "-m", "docs: change the heading", "--", "CHANGELOG.md")
+                self.assertErrors(r.run("release", "--wait", *args, path=self.path, timeout=20), said)
+                r.git("clean", "-fdq")
+        self.assertFalse(os.path.exists(os.path.join(self.fakes, "calls")))
 
     def test_subject_option_becomes_commit_and_tag_message(self):
         r = self.opened()

@@ -153,6 +153,15 @@ Each such workflow is judged alone. The newest commit in the release that change
 
 The tag goes out with a `NOTICE` when GitHub gives no answer (no `gh`, signed out, offline, over 15 seconds), because a release must not depend on GitHub being up, and when the code is over 300 days old, because GitHub deletes old runs. A workflow that is switched off is not waited for. A workflow whose `on:` part it cannot read, or whose file changed after the last code it runs on, is judged by its newest run on the commits of the release, and passes when there is none.
 
+### Waiting for the runs
+
+`commit-checks release --wait [MINUTES]` looks at GitHub every 30 seconds and goes on when every workflow run on the newest commit has ended and passed, whatever started it, and the code has passed as above. It is stricter than the question at the push: when it cannot tell, it stops and releases nothing.
+
+- **A run that has not come yet** is waited for: each workflow that a push of the newest commit starts must show a run from that push. Once all runs have ended, a second look 30 seconds later must show the same runs, so a run GitHub lists late is seen too.
+- **A run that did not pass** stops it at once, also a scheduled one. Run it again on GitHub, or release without `--wait`.
+- **A failed call to GitHub** is tried again. After 10 looks in a row with no answer, or with a run that never came, it stops and gives the reason. A commit that started no run (`[skip ci]`), a repository without workflows and a commit with over 100 runs end this way too.
+- **The limit** is 120 minutes unless you give another. When it passes, the message names what still runs.
+
 ## Your own commands run without Git's variables
 
 Git sets `GIT_DIR` and `GIT_INDEX_FILE` for a hook, so a command there that makes a scratch repository would work on the repository you are committing to. In `pre-commit` and `pre-push`, the lines above `# --- repository checks ---` therefore unset every variable `git rev-parse --local-env-vars` lists, after the shared checks have run. `pre-commit` first saves the index of the commit in progress, so `commit-checks verify` run from your own command still reads the files being committed, also for `git commit -- <files>`. Any other repository ignores the saved index. A `git` command of your own reads the repository's usual index: after `git commit -- <files>`, `git diff --cached` lists what is staged, not what is committed. `commit-msg` keeps Git's variables, so run no tests there.

@@ -2,6 +2,8 @@
 
 ## [0.15.8] - Unreleased
 
+- **`release --wait [MINUTES]`:** waits until [every GitHub run on the commit](docs/checks.md#waiting-for-the-runs) has ended, then releases, or stops when one failed, never came or GitHub stays silent. The limit is 120 minutes unless you give one.
+
 ## [0.15.7] - 2027-01-01
 
 - **New check, `session-links`:** a commit or tag message that [links to an AI session](docs/checks.md#a-message-links-to-no-ai-session) is refused, such as the `Claude-Session:` line Claude Code adds. `Co-Authored-By:` still passes.

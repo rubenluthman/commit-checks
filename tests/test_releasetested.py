@@ -1,4 +1,6 @@
 """A release tag waits until its code has passed on GitHub. A fake `gh` on PATH answers from files, one per workflow."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -10,6 +12,7 @@ from unittest import mock
 from support import Base, fake_bin_dir
 
 from commit_checks import releasetested, triggers
+from commit_checks.errors import CheckError
 
 ZERO = "0" * 40
 URL = "https://github.com/own/proj/actions/runs/%d"
@@ -25,7 +28,7 @@ def run(sha, conclusion="success", number=1):
     return {"head_sha": sha, "status": "completed" if done else "in_progress", "conclusion": conclusion, "html_url": URL % number}
 
 
-class ReleaseTestedTests(Base):
+class GitHubBase(Base):
     CHECK = "release-tested"
 
     def setUp(self):
@@ -72,6 +75,15 @@ class ReleaseTestedTests(Base):
     def published(self, r):
         r.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
+    def readme(self, r):
+        """A commit on origin/main that changes only docs."""
+        r.stage("README.md", "# Proj\n")
+        docs = r.commit("docs: add a page")
+        self.published(r)
+        return docs
+
+
+class ReleaseTestedTests(GitHubBase):
     def date(self, r):
         """The release commit: only the changelog heading changes."""
         r.stage("CHANGELOG.md", CHANGELOG % ("1.0.0", " - 2026-01-10"))
@@ -107,9 +119,7 @@ class ReleaseTestedTests(Base):
 
     def test_one_passed_run_of_the_same_code_is_enough(self):
         r = self.proj()
-        r.stage("README.md", "# Proj\n")
-        docs = r.commit("docs: add a page")
-        self.published(r)
+        docs = self.readme(r)
         for newer in (None, "failure", "cancelled"):
             with self.subTest(newer=newer):
                 self.answer(run(docs, newer), run(r.code))
@@ -280,6 +290,134 @@ class ReleaseTestedTests(Base):
         self.assertBlocks(self.push(r), "for commit " + merge[:7])
         self.answer(run(merge))
         self.assertPasses(self.push(r))
+
+
+def seen(sha, conclusion="success", number=1, name="ci.yml", event="push", branch="main"):
+    return dict(run(sha, conclusion, number), id=number, run_attempt=1, path=".github/workflows/" + name, event=event, head_branch=branch)
+
+
+DOWN = None  # a scene in which every call to GitHub fails
+
+
+class WaitTests(GitHubBase):
+    """`release --wait`. Each pause between two looks moves GitHub to the next scene, a list of all its runs; the last one stays."""
+    CHECK = "release-command"
+
+    def scene(self, runs, total=None):
+        names = {n[len("runs-"):] for n in os.listdir(self.bin) if n.startswith("runs-")}
+        for name in names:
+            os.remove(os.path.join(self.bin, "runs-" + name))
+        if runs is DOWN:
+            return
+        for name in names | {"ci.yml", "src.yml"}:
+            self.answer(*[x for x in runs if x["path"].endswith("/" + name) and x["event"] == "push"], workflow=name)
+        on_head = [x for x in runs if x["head_sha"] == self.head]
+        with open(os.path.join(self.bin, "runs-repos"), "w") as fh:  # the fake gh's name for the list of a commit's runs
+            json.dump({"total_count": total or len(on_head), "workflow_runs": on_head}, fh)
+
+    def wait(self, r, *scenes, minutes=120, total=None, path=None):
+        """How many looks it took; the error is raised."""
+        self.head = r.git("rev-parse", "HEAD").stdout.strip()
+        left, self.said, self.looks = list(scenes), io.StringIO(), 1
+        self.scene(left.pop(0), total)
+
+        def pause(_seconds):
+            self.looks += 1
+            self.assertLess(self.looks, 1000, "the wait never ends")
+            if left:
+                self.scene(left.pop(0), total)
+
+        with mock.patch.dict(os.environ, {"PATH": path or self.path}), contextlib.redirect_stderr(self.said), \
+                mock.patch.object(releasetested, "_pause", pause), \
+                mock.patch.object(releasetested, "_clock", lambda: (self.looks - 1) * releasetested.WAIT_POLL):
+            releasetested.wait(r.root, SETTINGS, "v1.0.0", self.head, minutes)
+        return self.looks
+
+    def refused(self, text, r, *scenes, **kw):
+        with self.assertRaisesRegex(CheckError, text):
+            self.wait(r, *scenes, **kw)
+        return self.looks
+
+    def test_it_waits_for_every_run_on_the_commit(self):
+        r = self.proj()
+        ci, other = seen(r.code), seen(r.code, number=2, name="nightly.yml", event="schedule")
+        ci_going, other_going = seen(r.code, None), seen(r.code, None, 2, "nightly.yml", "schedule")
+        self.assertEqual(self.wait(r, [ci_going, other_going], [ci, other_going], [ci, other_going], [ci, other]), 5)
+        self.assertIn("nightly.yml is still running: " + URL % 2, self.said.getvalue())
+        self.assertEqual(self.refused(r"nightly.yml did not pass on commit \w+ \(failure\)", r, [ci, other_going],
+                                      [ci, seen(r.code, "failure", 2, "nightly.yml", "schedule")]), 2)
+
+    def test_a_run_that_did_not_pass_ends_it(self):
+        r = self.proj()
+        for conclusion in ("failure", "cancelled", "timed_out", "action_required", "stale"):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(self.refused("did not pass", r, [seen(r.code, None)], [seen(r.code, conclusion)]), 2)
+
+    def test_a_run_that_has_not_come_yet_is_waited_for(self):
+        r = self.proj()
+        self.assertEqual(self.wait(r, [], [], [seen(r.code, None)], [seen(r.code)]), 5)
+        self.assertIn("ci.yml has no run on GitHub for commit " + r.code[:7], self.said.getvalue())
+        head = self.readme(r)  # the code has passed, and the newest commit has passed as a pull request and on a branch
+        passed = [seen(r.code), seen(head, number=2, event="pull_request", branch="work"), seen(head, number=3, branch="work")]
+        self.refused("did not pass", r, passed, passed, passed + [seen(head, "failure", 4)])
+
+    def test_a_cancelled_run_of_older_code_waits_for_the_newer_run(self):
+        r = self.proj()
+        head, old = self.readme(r), seen(r.code, "cancelled")
+        self.assertEqual(self.wait(r, [old], [old, seen(head, None, 2)], [old, seen(head, number=2)]), 4)
+
+    def test_a_run_nothing_announced_is_seen_by_the_second_look(self):
+        r = self.proj()
+        ci = seen(r.code)
+        self.refused("scan.yml did not pass", r, [ci], [ci, seen(r.code, None, 2, "scan.yml", "dynamic")],
+                     [ci, seen(r.code, "failure", 2, "scan.yml", "dynamic")])
+
+    def test_a_run_on_an_earlier_commit_counts_when_it_tests_the_code(self):
+        r = self.proj(src=ON_SRC)
+        self.readme(r)
+        self.assertEqual(self.wait(r, [seen(r.code, None, name="src.yml")], [seen(r.code, name="src.yml")]), 3)
+        self.assertIn("src.yml is still running on this code", self.said.getvalue())
+        self.refused("src.yml did not pass", r, [seen(r.code, "failure", name="src.yml")])
+        self.assertEqual(self.refused("src.yml has no run", r, []), releasetested.WAIT_PATIENCE)
+
+    def test_a_failed_call_is_tried_again(self):
+        r = self.proj()
+        going, done = [seen(r.code, None)], [seen(r.code)]
+        self.assertEqual(self.wait(r, going, DOWN, going, DOWN, DOWN, done), 7)
+        self.assertEqual(self.wait(r, done, DOWN, done), 4)
+        nearly = [DOWN] * (releasetested.WAIT_PATIENCE - 1)
+        self.wait(r, *nearly, going, *nearly, done)
+
+    def test_github_that_stays_silent_ends_it_with_the_reason(self):
+        r = self.proj()
+        self.assertEqual(self.refused("GitHub gave no answer: cat: .*No such file", r, [seen(r.code, None)], DOWN), releasetested.WAIT_PATIENCE + 1)
+        self.refused("it shows 1 of 2 runs", r, [seen(r.code)], total=2)
+        self.gh('case "$2" in *head_sha*) cat "$d/runs-repos" ;; *) exit 1 ;; esac')
+        self.refused("GitHub gave no answer about ci.yml", r, [seen(r.code)])
+
+    def test_the_limit_names_what_still_runs(self):
+        r = self.proj()
+        self.assertEqual(self.refused("(?s)after 7 minutes.*ci.yml is still running: " + URL % 5, r, [seen(r.code, None, 5)], minutes=7), 15)
+        self.assertEqual(self.wait(r, [seen(r.code, None)], [seen(r.code, None)], [seen(r.code)], minutes=1), 4)
+
+    def test_a_run_that_never_comes_is_not_a_pass(self):
+        r = self.proj()
+        self.assertEqual(self.refused("ci.yml has no run", r, [seen(r.first)]), releasetested.WAIT_PATIENCE)
+        self.refused("ci.yml has no run", self.proj(ci="on:\n  push: !weird\njobs: {}\n"), [])
+        self.refused("GitHub shows no run that tested", self.proj(ci="on: pull_request\n"), [])
+
+    def test_a_workflow_that_is_switched_off_is_not_waited_for(self):
+        r = self.proj(ci=ALWAYS, src=ON_SRC)
+        with open(os.path.join(self.bin, "state"), "w") as fh:
+            fh.write('{"state": "disabled_manually"}')
+        self.assertEqual(self.wait(r, [seen(r.code)]), 2)
+        self.refused("GitHub shows no run that tested", r, [])
+
+    def test_it_needs_github_and_gh(self):
+        self.refused("needs an origin on github.com", self.proj(origin="https://gitlab.com/own/proj.git"), [])
+        bare = fake_bin_dir()
+        self.addCleanup(shutil.rmtree, bare, True)
+        self.assertEqual(self.refused("needs the GitHub command line tool", self.proj(), [], path=bare), 1)
 
 
 class TriggerTests(unittest.TestCase):

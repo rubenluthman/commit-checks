@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
+import sys
 import time
 import urllib.parse
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from . import changes, cisecret, gitutil, release, releasecmd, triggers
 from .errors import CheckError, Finding
@@ -24,11 +26,14 @@ GH_TIMEOUT = 15
 PER_PAGE = 100
 GONE_AFTER = 300 * 86400  # GitHub deletes old runs, so a missing run of code this old proves nothing
 PASSED = ("success", "neutral", "skipped")  # what GitHub itself counts as passed
+WAIT_POLL = 30  # seconds between two looks of `release --wait`
+WAIT_PATIENCE = 10  # looks in a row without an answer, or without a run that must come, before that wait ends
+_pause, _clock = time.sleep, time.monotonic
 HEADING = re.compile(r"(?m)^## \[(?:v?\d+\.\d+\.\d+|Unreleased)\].*\n?")
 
 
 class NoAnswer(Exception):
-    pass
+    """GitHub did not say, and why."""
 
 
 class Commit:
@@ -107,19 +112,32 @@ def workflows(root: str, sha: str, branch: str) -> Dict[str, Optional[dict]]:
     return out
 
 
+def _gh(path: str) -> dict:
+    try:
+        proc = subprocess.run(["gh", "api", path], capture_output=True, stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT)
+        if proc.returncode != 0:
+            raise NoAnswer((proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["gh failed"])[-1])
+        data = json.loads(proc.stdout.decode("utf-8"))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise NoAnswer(str(exc))
+    if not isinstance(data, dict):
+        raise NoAnswer("its answer cannot be read")
+    return data
+
+
+def _runs(data: dict, keys: Tuple[str, ...]) -> List[dict]:
+    try:
+        return [{k: run[k] for k in keys} for run in data["workflow_runs"]]
+    except (KeyError, TypeError):
+        raise NoAnswer("its list of runs cannot be read")
+
+
 def _ask(repository: str, workflow: str, branch: str, since: int) -> List[dict]:
     """The workflow's push runs on the branch since a time, newest first."""
     query = urllib.parse.urlencode({"branch": branch, "event": "push", "per_page": PER_PAGE,
                                     "created": ">=" + time.strftime("%Y-%m-%d", time.gmtime(since))})
     path = "repos/%s/actions/workflows/%s/runs?%s" % (repository, urllib.parse.quote(workflow.rsplit("/", 1)[1]), query)
-    try:
-        proc = subprocess.run(["gh", "api", path], capture_output=True, stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT)
-        if proc.returncode != 0:
-            raise NoAnswer
-        runs = json.loads(proc.stdout.decode("utf-8"))["workflow_runs"]
-        return [{k: run[k] for k in ("head_sha", "status", "conclusion", "html_url")} for run in runs]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        raise NoAnswer
+    return _runs(_gh(path), ("head_sha", "status", "conclusion", "html_url"))
 
 
 def _switched_off(repository: str, workflow: str) -> bool:
@@ -174,13 +192,13 @@ def verdict(runs: List[dict], same: List[str], any_pass: bool) -> Tuple[str, str
     return "failed", here[0]["html_url"]
 
 
-def judge(root: str, data: dict, tag: str, sha: str, ref: str, now: float, ask, switched_off) -> Tuple[List[str], List[str]]:
-    """(why the tag must wait, notices). `ask(workflow, since)` returns runs or raises NoAnswer."""
-    stops, notices = [], []
+def _judged(root: str, data: dict, tag: str, sha: str, ref: str, now: float, ask, switched_off) -> Iterator[Tuple[str, str]]:
+    """(state, what to say) for each workflow: a state of `verdict`, or unpushed, gone (too old to read) or unknown.
+    `ask(workflow, since)` returns runs or raises NoAnswer."""
     remote = "refs/remotes/origin/" + ref[len(cisecret.HEADS):]
     found = workflows(root, sha, ref[len(cisecret.HEADS):])
     if not found:
-        return [], []
+        return
     known = gitutil.run(["rev-parse", "-q", "--verify", remote], root, ok=(0, 1)).returncode == 0
     pushed = set(_text(["rev-list", remote], root).split()) if known else set()
     before = commits(root, [sha])
@@ -189,26 +207,34 @@ def judge(root: str, data: dict, tag: str, sha: str, ref: str, now: float, ask, 
         name = workflow.rsplit("/", 1)[1]
         newest, same = _span(root, data, workflow, filters, before, after)
         if newest is not None and newest.sha not in pushed:
-            stops.append("%s: commit %s has never been on GitHub, so %s has not tested it; push the branch without the tag, "
-                         "wait for the run to pass, then push the tag" % (tag, newest.sha[:7], name))
+            yield "unpushed", ("%s: commit %s has never been on GitHub, so %s has not tested it; push the branch without the tag, "
+                               "wait for the run to pass, then push the tag" % (tag, newest.sha[:7], name))
             continue
         try:
             runs = ask(workflow, newest.when if newest else before[0].when - 30 * 86400)
             state, url = verdict(runs, same, newest is not None)
             if state == "none" and newest is not None:
                 if now - newest.when > GONE_AFTER or len(runs) >= PER_PAGE:
-                    notices.append("%s: no run of %s on %s is left on GitHub to read" % (tag, name, newest.sha[:7]))
+                    yield "gone", "%s: no run of %s on %s is left on GitHub to read" % (tag, name, newest.sha[:7])
                 elif not switched_off(workflow):
-                    stops.append("%s: %s has no run on GitHub for commit %s; if it was pushed just now, wait for the run to "
-                                 "pass, then push the tag" % (tag, name, newest.sha[:7]))
+                    yield "none", ("%s: %s has no run on GitHub for commit %s; if it was pushed just now, wait for the run to "
+                                   "pass, then push the tag" % (tag, name, newest.sha[:7]))
         except NoAnswer:
-            notices.append("%s: GitHub gave no answer about %s, so nothing shows that this code passed it" % (tag, name))
+            yield "unknown", "%s: GitHub gave no answer about %s, so nothing shows that this code passed it" % (tag, name)
             continue
         if state == "running":
-            stops.append("%s: %s is still running on this code; push the tag when it has passed: %s" % (tag, name, url))
+            yield state, "%s: %s is still running on this code; push the tag when it has passed: %s" % (tag, name, url)
         elif state == "failed":
-            stops.append("%s: %s did not pass on this code; fix it or run it again, then push the tag: %s" % (tag, name, url))
-    return stops, notices
+            yield state, "%s: %s did not pass on this code; fix it or run it again, then push the tag: %s" % (tag, name, url)
+        elif state == "passed":
+            yield state, ""
+
+
+def judge(*args) -> Tuple[List[str], List[str]]:
+    """(why the tag must wait, notices), from what `_judged` says."""
+    said = list(_judged(*args))
+    return ([text for state, text in said if state not in ("passed", "gone", "unknown")],
+            [text for state, text in said if state in ("gone", "unknown")])
 
 
 def _default(root: str) -> str:
@@ -220,6 +246,11 @@ def _default(root: str) -> str:
     return named or (usual + [cisecret.USUAL_DEFAULTS[0]])[0]
 
 
+def _questions(repository: str, ref: str):
+    return (lambda workflow, since: _ask(repository, workflow, ref[len(cisecret.HEADS):], since),
+            lambda workflow: _switched_off(repository, workflow))
+
+
 def hold(root: str, data: dict, tags: List[Tuple[str, str]]) -> Tuple[List[str], List[str]]:
     """(why these (tag, sha) must wait, notices), asked of GitHub."""
     repository = cisecret._repository(root) if tags else None
@@ -229,12 +260,79 @@ def hold(root: str, data: dict, tags: List[Tuple[str, str]]) -> Tuple[List[str],
     stops, notices = [], []
     for tag, sha in tags:
         commit = _text(["rev-parse", sha + "^{commit}"], root).strip()
-        found = judge(root, data, tag, commit, ref, time.time(),
-                      lambda workflow, since: _ask(repository, workflow, ref[len(cisecret.HEADS):], since),
-                      lambda workflow: _switched_off(repository, workflow))
+        found = judge(root, data, tag, commit, ref, time.time(), *_questions(repository, ref))
         stops += found[0]
         notices += ["NOTICE: " + line for line in found[1]]
     return stops, notices
+
+
+def _look(root: str, data: dict, repository: str, tag: str, sha: str, needed: List[str]):
+    """One look of `wait`: (runs still going, runs that must still appear, the ended runs of the commit).
+
+    A run that did not pass raises CheckError. NoAnswer means GitHub did not say, or not all of it."""
+    page = _gh("repos/%s/actions/runs?head_sha=%s&per_page=%d" % (repository, sha, PER_PAGE))
+    runs = _runs(page, ("id", "run_attempt", "path", "event", "head_branch", "status", "conclusion", "html_url"))
+    if page.get("total_count") != len(runs):
+        raise NoAnswer("it shows %d of %s runs on commit %s" % (len(runs), page.get("total_count"), sha[:7]))
+    going = []
+    for run in runs:
+        name = str(run["path"]).rsplit("/", 1)[-1]
+        if run["status"] != "completed":
+            going.append("%s is still running: %s" % (name, run["html_url"]))
+        elif run["conclusion"] not in PASSED:
+            raise CheckError("%s: %s did not pass on commit %s (%s); fix it or run it again, then release: %s"
+                             % (tag, name, sha[:7], run["conclusion"], run["html_url"]))
+    # A pull request or a schedule can have run the same commit, so only the push itself shows that its run has come.
+    come = {str(run["path"]).split("@")[0] for run in runs if run["event"] == "push" and run["head_branch"] == releasecmd.BRANCH}
+    absent = ["%s has no run on GitHub for commit %s" % (workflow.rsplit("/", 1)[1], sha[:7])
+              for workflow in needed if workflow not in come and not _switched_off(repository, workflow)]
+    if not going and not absent:  # the code may have been tested on an earlier commit
+        ref = _default(root)
+        said = list(_judged(root, data, tag, sha, ref, time.time(), *_questions(repository, ref)))
+        for state, text in said:
+            if state == "unknown":
+                raise NoAnswer(text)
+            if state in ("failed", "unpushed", "gone"):
+                raise CheckError(text)
+        going = [text for state, text in said if state == "running"]
+        absent = [text for state, text in said if state == "none"]
+        if not runs and not said:
+            absent = ["GitHub shows no run that tested commit %s" % sha[:7]]
+    return going, absent, sorted((run["id"], run["run_attempt"]) for run in runs)
+
+
+def wait(root: str, data: dict, tag: str, sha: str, minutes: int) -> None:
+    """Return once every run on the commit, the tip of `main`, has ended and passed; raise CheckError otherwise.
+
+    Two looks in a row must show the same ended runs, because GitHub lists a run some seconds after what starts it."""
+    repository = cisecret._repository(root)
+    if repository is None:
+        raise CheckError("--wait needs an origin on github.com")
+    if not shutil.which("gh"):
+        raise CheckError("--wait needs the GitHub command line tool, gh")
+    files = commits(root, ["-1", sha])[0].files
+    needed = [workflow for workflow, filters in sorted(workflows(root, sha, releasecmd.BRANCH).items())
+              if filters is None or triggers.runs_on_files(filters, files)]
+    end = _clock() + minutes * 60
+    idle, before, shown = 0, None, None
+    while True:
+        try:
+            going, absent, ended = _look(root, data, repository, tag, sha, needed)
+        except NoAnswer as exc:
+            going, absent, ended = [], ["GitHub gave no answer: %s" % exc], None
+        left = going + absent
+        if not left and ended == before:
+            return
+        before = None if left else ended
+        idle = idle + 1 if absent and not going else 0
+        if idle >= WAIT_PATIENCE:
+            raise CheckError("%s: the wait ended, since %d looks in a row showed no more than this:\n%s" % (tag, idle, "\n".join(left)))
+        if left and _clock() >= end:
+            raise CheckError("%s: not every run has ended after %d minutes:\n%s" % (tag, minutes, "\n".join(left)))
+        if left != shown:
+            sys.stderr.write("waiting, %d minutes at most: %s\n" % (minutes, "; ".join(left) or "all runs have passed; looking once more"))
+            shown = left
+        _pause(WAIT_POLL)
 
 
 def check(ctx) -> List[Finding]:
